@@ -1,0 +1,193 @@
+# BootMaker
+
+[繁體中文](ReadMe.md) | **English** | [日本語](README.ja.md)
+
+**Live OS USB Creator**: write Linux and other Live OS images to a USB drive from your Mac (or Windows PC), then boot any computer straight from it. Nothing needs to be installed on the computer's internal disk.
+
+BootMaker is a Python + PyQt6 app. It supports **UEFI** and **legacy BIOS** boot and verifies each write by reading it back. It can also create a **persistence partition**, so the Live OS keeps its settings, installed apps and files across reboots.
+
+UI languages: 繁體中文, 简体中文, English, 日本語. BootMaker follows your system language by default. You can switch languages from the top-right corner of the window, and BootMaker remembers your choice.
+
+Website: <https://siomue.com/#/>
+
+> To make a **Windows installation USB**, use the sister project winUSBCreator. BootMaker tells you to switch to it when it detects a Windows installer ISO.
+
+## Download
+
+Download from [Releases](../../releases):
+
+| Platform | File |
+|---|---|
+| macOS (Apple Silicon) | `BootMaker-<version>-macOS-arm64.dmg`: drag BootMaker into the Applications folder |
+| Windows 10 / 11 (x64) | `BootMaker-<version>-Windows-x64.exe`: run it directly (it asks for administrator rights) |
+
+> The Windows version can't create persistence partitions yet, because it needs mke2fs. Everything else works the same.
+
+## Features
+
+| Feature | Details |
+|---|---|
+| Supported formats | `.iso` (isohybrid), `.img` / `.raw` disk images, and the compressed formats `.img.gz` / `.xz` / `.bz2` / `.zst` / `.zip`. Compressed images are decompressed while they're being written |
+| Image analysis | Pure-Python parsing of MBR / GPT / ISO9660 / El Torito, with no mounting needed. BootMaker shows the distribution name, BIOS / UEFI bootability, EFI architecture and whether persistence is supported |
+| Safety checks | BootMaker refuses CD-only (non-isohybrid) ISOs and Windows installer ISOs, which wouldn't boot from USB. System and internal disks are never listed |
+| SHA-256 check | Reads checksum files in the image's folder automatically (`SHA256SUMS`, `*.sha256`, Fedora `CHECKSUM`, …). You can also paste the official value |
+| Writing | Asks for administrator authorization **only once**, through the built-in macOS `authopen` tool. Writes directly to `/dev/rdiskN`, shows speed and time remaining, and can be cancelled at any time |
+| Read-back verification | Reads the whole image back after writing and compares SHA-256 hashes. This catches faulty or fake-capacity drives |
+| Persistence | Adds an ext4 partition in the space after the image, on both MBR and GPT images. Ubuntu / Mint / Pop!_OS and other casper-based systems get the label `writable`. Debian Live / Kali and other live-boot systems get the label `persistence` plus a `persistence.conf` file |
+| Get a Live OS | A menu with official download pages for popular Live OSes (desktop, security, rescue, lightweight). ★ marks those that support persistence |
+| Restore USB | Erases a Live USB and reformats it as a normal exFAT drive in one click |
+
+## How it works
+
+| Step | Approach |
+|---|---|
+| Why it boots | Nearly all modern Linux Live ISOs are **isohybrid**. The same file is both a CD image and a disk image, complete with an MBR/GPT partition table, BIOS boot code and an EFI system partition. Written to a USB drive byte for byte, it boots in both UEFI and legacy BIOS mode |
+| Device access | After `diskutil unmountDisk`, BootMaker opens `/dev/rdiskN` with `/usr/libexec/authopen -stdoutpipe`. Once you authorize, authopen passes the file descriptor back over a UNIX socket. All further I/O happens inside BootMaker |
+| Writing | Writes the image in 4 MiB blocks. First it clears the last 1 MiB of the drive, because a stale backup GPT there can confuse some systems |
+| Persistence partition table | MBR: adds a type 0x83 partition in an empty slot. GPT: an ISO's backup GPT sits at the end of the image, not the end of the disk. BootMaker rebuilds the backup GPT at the end of the disk, extends the usable range, updates the protective MBR and recomputes the CRC32 checksums |
+| Persistence file system | `mke2fs` builds the ext4 file system as a local **sparse file**, and only the regions that contain data are written to the USB drive. Even a 32 GB partition needs only a few hundred MB of writes. The partition table is written last |
+
+## Install (run from source)
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# Optional: persistence needs mke2fs (the app also has a one-click install button)
+brew install e2fsprogs
+```
+
+## Run
+
+```bash
+./run.sh
+# or
+.venv/bin/python main.py [image path]
+```
+
+1. Choose or drag in a Live OS image. Not sure which one to use? Click "Get a Live OS…".
+2. (Recommended) Click "Check SHA-256" to confirm the download is intact.
+3. Insert a USB drive and select it. (**All data on it will be erased.**)
+4. Optionally tick "Create a persistence partition" and set its size (0 = all free space).
+5. Click "Start" and enter your administrator password once when macOS asks.
+
+## Booting the Live USB
+
+Plug the USB drive into a computer. At power-on, press **F12 / F11 / F8 / Esc / F2** (depending on the maker) to open the boot menu, then pick the drive:
+
+- Newer PCs (UEFI): choose **"UEFI: <drive name>"**. If it won't boot, disable Secure Boot in the BIOS setup and try again. (Mainstream distributions such as Ubuntu, Fedora and Debian support Secure Boot.)
+- Older PCs / CSM mode: choose **"USB HDD: <drive name>"**.
+- Intel Macs: hold **Option (⌥)** while starting up. Apple Silicon Macs can't boot x86 Live OSes.
+
+### Enabling persistence
+
+| Distribution | How |
+|---|---|
+| Kali Linux | Choose **Live USB Persistence** in the boot menu |
+| Ubuntu / Mint / Pop!_OS, etc. (casper) | In the boot menu, press `e` (GRUB) or `Tab` (isolinux), add `persistent` to the end of the `linux` line, then press F10 to boot |
+| Debian Live, etc. (live-boot) | Same as above, but add `persistence` to the end of the kernel parameters |
+
+Fedora Live doesn't support persistence. For Tails, use its built-in Persistent Storage feature.
+
+## Important: permissions
+
+- Writing to a USB drive needs administrator authorization. macOS asks **once** each time you create a drive.
+- `Operation not permitted` means macOS privacy protection blocked raw device access. Open System Settings › Privacy & Security › Full Disk Access and allow the app that runs BootMaker: **BootMaker** itself for the packaged app, or Terminal, iTerm, Visual Studio Code, etc. when running from source. Quit that app completely with ⌘Q, reopen it and try again.
+- After writing, macOS may say "The disk you inserted was not readable by this computer", because it can't read Linux ISO9660 / ext4 partitions. Click "Eject"; the USB drive is fine.
+
+## Limitations
+
+- The image must be an isohybrid ISO or a disk image. CD/DVD-only ISOs can't be used.
+- Persistence needs an uncompressed image with a partition table, on a USB drive with 512-byte sectors. You have to add the boot parameter yourself (see the table above).
+- Reading `.zst` images needs Python 3.14+ or the `zstd` command.
+
+## Windows version
+
+- Lists USB / SD disks with PowerShell `Get-Disk`, automatically leaving out boot and system disks.
+- Before writing, `diskpart clean` clears the partition table so Windows dismounts every volume on the drive. BootMaker then writes directly to `\\.\PhysicalDriveN` and locks the drive with `FSCTL_LOCK_VOLUME`. When it's done, it tells Windows to re-read the partition table.
+- Must run as administrator. The packaged `BootMaker.exe` shows a UAC prompt automatically. When running from source, use a terminal opened with "Run as administrator" (`python main.py`).
+- "Restore USB drive" formats the drive as exFAT with `diskpart`.
+
+## Project layout
+
+```
+main.py                  Entry point
+bootmaker/splash.py      Splash screen (shown at least 5 s, animated progress bar, real version number)
+bootmaker/winplat.py     Windows backend (Get-Disk / diskpart / physical drive locking)
+bootmaker/assets/        splash.jpg splash image
+bootmaker/gui.py         PyQt6 main window
+bootmaker/worker.py      Background jobs (analysis / SHA-256 / write / verify / persistence / restore)
+bootmaker/image.py       Image analysis: MBR / GPT / ISO9660 / El Torito / decompression streams
+bootmaker/rawdisk.py     Raw device access (authopen file descriptor, aligned reads and writes)
+bootmaker/persistence.py Persistence partition (MBR / GPT editing, sparse ext4 image writing)
+bootmaker/checksum.py    SHA-256 and checksum file parsing
+bootmaker/catalog.py     Official download pages for the "Get a Live OS" menu
+bootmaker/system.py      Disk listing / unmount / restore (macOS diskutil; Windows calls winplat), permission checks
+bootmaker/i18n.py        UI strings (zh_TW / zh_CN / en / ja)
+tests/test_core.py       Unit tests that don't need a USB drive
+tools/build_e2fsprogs.sh Builds mke2fs (for packaging)
+tools/build_app.sh       Builds the .app and .dmg
+BootMaker.spec           PyInstaller config (macOS .app / Windows single .exe)
+.github/workflows/       GitHub Actions build pipeline
+```
+
+## Tests
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -q
+```
+
+The unit tests cover:
+
+- Partition table parsing and editing (macOS `hdiutil imageinfo` confirms the edited GPT is valid)
+- ISO9660 reading
+- Decompression streams
+- Checksum file parsing
+
+When `mke2fs` is available, an end-to-end persistence test also runs, including an `e2fsck` check.
+
+## Building and releasing
+
+### GitHub Actions: automatic release on a version tag
+
+[.github/workflows/build.yml](.github/workflows/build.yml):
+
+```bash
+# 1. Update __version__ in bootmaker/__init__.py (e.g. 1.0.1) and commit
+# 2. Create the version tag and push it
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+Pushing a `v*` tag automatically runs these jobs:
+
+1. **macOS** (Apple Silicon runner): unit tests → builds `mke2fs` from source and runs the persistence end-to-end test → PyInstaller builds `BootMaker.app` and packs it into a DMG → `BOOTMAKER_SELFTEST` self-test
+2. **Windows** (x64 runner): unit tests → PyInstaller builds a single `BootMaker.exe` that requests administrator rights → self-test
+3. When both succeed, a **GitHub Release** is created with the `.dmg`, the `.exe` and a `.sha256` file for each
+
+Ordinary pushes and PRs only build and upload artifacts (kept for 30 days); they don't create a release. If the tag version differs from `__version__`, the workflow shows a warning and uses the tag.
+
+Optional macOS secrets: `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`. When all of them are set, the app is signed with a Developer ID and notarized. Otherwise it gets an ad-hoc signature.
+
+### Building locally
+
+```bash
+.venv/bin/pip install -r requirements-build.txt
+# macOS
+PYTHON=.venv/bin/python tools/build_app.sh                    # without bundled mke2fs
+PYTHON=.venv/bin/python BUILD_E2FSPROGS=1 tools/build_app.sh  # bundles mke2fs (built from source)
+BOOTMAKER_SELFTEST=1 dist/BootMaker.app/Contents/MacOS/BootMaker   # self-test
+# Windows
+python -m PyInstaller --noconfirm --clean BootMaker.spec      # produces dist\BootMaker.exe
+```
+
+If Gatekeeper blocks a downloaded unsigned app, run `xattr -dr com.apple.quarantine /Applications/BootMaker.app`. If Windows SmartScreen blocks the .exe, click "More info → Run anyway".
+
+## Adding a language / editing translations
+
+All UI text lives in `STRINGS` in [bootmaker/i18n.py](bootmaker/i18n.py). Each entry lists Traditional Chinese, Simplified Chinese, English and Japanese, in that order.
+
+## License notes
+
+The packaged app bundles an executable built from unmodified e2fsprogs (`mke2fs`, GPLv2). Source code: <https://e2fsprogs.sourceforge.net/>

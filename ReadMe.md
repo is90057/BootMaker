@@ -1,5 +1,7 @@
 # BootMaker
 
+**繁體中文** | [English](README.en.md) | [日本語](README.ja.md)
+
 **Live OS 開機 USB 製作平台** — 在 Mac (或 Windows) 上把 Linux 等 Live OS 映像寫入 USB 隨身碟，插到任何電腦就能直接開機執行，不必安裝到硬碟。
 
 Python + PyQt6 圖形介面，支援 **UEFI** 與 **傳統 BIOS** 開機、寫入後讀回驗證，並可建立 **Persistence 保存分割區**，讓 Live OS 的設定、安裝的軟體與檔案在重新開機後保留。
