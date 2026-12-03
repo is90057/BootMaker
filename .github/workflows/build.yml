@@ -1,0 +1,263 @@
+name: Build & Release
+
+# 推送版號標籤 (例如 git tag v1.0.1 && git push origin v1.0.1) 時：
+#   1. 在 Apple Silicon runner 編譯 macOS 版 (BootMaker.app → .dmg)
+#   2. 在 Windows runner 編譯 Windows 版 (BootMaker.exe，啟動時要求系統管理員權限)
+#   3. 兩者都成功後建立 GitHub Release，附上 .dmg / .exe 與 SHA-256
+# 一般 push / PR / 手動執行：只編譯並上傳 Artifact，不建立 Release。
+# 設定了 Apple 憑證 Secrets 時，macOS 版會以 Developer ID 簽章並公證，否則為 ad-hoc 簽章。
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # 建立 Release 用
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  # ================================================================ 版本號
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      label: ${{ steps.v.outputs.label }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        shell: bash
+        run: |
+          BASE=$(python3 -c 'import re;print(re.search(r"__version__ = \"([^\"]+)\"", open("bootmaker/__init__.py").read()).group(1))')
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            if [[ "$VERSION" != "$BASE" ]]; then
+              echo "::warning::標籤版本 $VERSION 與 bootmaker/__init__.py 的 $BASE 不一致，以標籤為準"
+            fi
+            LABEL="$VERSION"
+          else
+            VERSION="$BASE"
+            LABEL="${BASE}-${GITHUB_SHA::7}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "版本: $VERSION ($LABEL)"
+
+  # ================================================================ macOS
+  macos:
+    name: Build macOS (arm64)
+    needs: version
+    runs-on: macos-15 # Apple Silicon runner
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      E2FSPROGS_VERSION: "1.47.1"
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt -r requirements-dev.txt
+
+      - name: Unit tests
+        run: python -m pytest -q
+
+      # mke2fs 內附進 App，使用者建立 Persistence 不需要 Homebrew
+      - name: Cache mke2fs
+        id: e2fs-cache
+        uses: actions/cache@v4
+        with:
+          path: build/vendor/mke2fs
+          key: e2fsprogs-${{ env.E2FSPROGS_VERSION }}-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: Build mke2fs
+        if: steps.e2fs-cache.outputs.cache-hit != 'true'
+        run: tools/build_e2fsprogs.sh "$E2FSPROGS_VERSION"
+
+      - name: Persistence end-to-end test
+        run: |
+          otool -L build/vendor/mke2fs
+          python -m pytest -q -k persistence
+
+      - name: Import signing certificate
+        if: env.MACOS_CERTIFICATE != ''
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          echo "CODESIGN_IDENTITY=$MACOS_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Build app and DMG
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          PYTHON: python
+        run: tools/build_app.sh
+
+      - name: Smoke test packaged app
+        env:
+          QT_QPA_PLATFORM: offscreen
+          BOOTMAKER_SELFTEST: require-mke2fs
+        run: |
+          dist/BootMaker.app/Contents/MacOS/BootMaker 2>&1 | tee selftest.log
+          grep -q '^BOOTMAKER_SELFTEST ' selftest.log
+
+      - name: Notarize DMG
+        if: env.MACOS_CERTIFICATE != '' && env.APPLE_ID != ''
+        run: |
+          DMG=$(ls dist/*.dmg)
+          xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" \
+            --wait --timeout 30m
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+
+      - name: Rename DMG
+        id: dmg
+        run: |
+          SRC=$(ls dist/*.dmg)
+          DST="dist/BootMaker-${{ needs.version.outputs.label }}-macOS-arm64.dmg"
+          [ "$SRC" != "$DST" ] && mv "$SRC" "$DST"
+          shasum -a 256 "$DST" | sed 's#dist/##' > "$DST.sha256"
+          cat "$DST.sha256"
+          echo "path=$DST" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            ${{ steps.dmg.outputs.path }}
+            ${{ steps.dmg.outputs.path }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Clean up keychain
+        if: always() && env.MACOS_CERTIFICATE != ''
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
+
+  # ================================================================ Windows
+  windows:
+    name: Build Windows (x64)
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: x64
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt -r requirements-dev.txt
+
+      - name: Unit tests
+        run: python -m pytest -q
+
+      - name: Build BootMaker.exe
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+        run: python -m PyInstaller --noconfirm --clean BootMaker.spec
+
+      # GitHub 的 Windows runner 以系統管理員執行且停用 UAC，所以要求提權的 .exe 可以直接啟動
+      - name: Smoke test packaged exe
+        shell: pwsh
+        env:
+          BOOTMAKER_SELFTEST: "1"
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "selftest.txt"
+          $env:BOOTMAKER_SELFTEST_OUT = $out
+          $p = Start-Process -FilePath "dist\BootMaker.exe" -Wait -PassThru
+          Get-Content $out
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+
+      - name: Rename exe
+        id: exe
+        run: |
+          DST="dist/BootMaker-${{ needs.version.outputs.label }}-Windows-x64.exe"
+          mv dist/BootMaker.exe "$DST"
+          sha256sum "$DST" | sed 's#dist/##' > "$DST.sha256"
+          cat "$DST.sha256"
+          echo "path=$DST" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            ${{ steps.exe.outputs.path }}
+            ${{ steps.exe.outputs.path }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  # ================================================================ Release (只在推送 v* 標籤時)
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - run: ls -l release
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: BootMaker ${{ needs.version.outputs.version }}
+          generate_release_notes: true
+          files: release/*
+          body: |
+            **BootMaker ${{ needs.version.outputs.version }}** — Live OS 開機 USB 製作平台 / Live OS USB Creator
+            官方網站 / Website: https://siomue.com/#/
+
+            | 平台 | 下載 |
+            |---|---|
+            | macOS (Apple Silicon) | `BootMaker-${{ needs.version.outputs.version }}-macOS-arm64.dmg` |
+            | Windows 10 / 11 (x64) | `BootMaker-${{ needs.version.outputs.version }}-Windows-x64.exe` |
+
+            **macOS**：開啟 `.dmg`，將 BootMaker 拖曳到「應用程式」資料夾。若提示「無法驗證開發者」，請執行
+            `xattr -dr com.apple.quarantine /Applications/BootMaker.app`
+
+            **Windows**：直接執行 `BootMaker.exe`（會要求系統管理員權限才能寫入 USB）。
+            若 SmartScreen 顯示「Windows 已保護您的電腦」，請按「其他資訊 → 仍要執行」。
+            Windows 版目前不支援建立 Persistence 保存分割區。
