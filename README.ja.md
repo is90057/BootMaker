@@ -10,6 +10,8 @@ UI 言語：繁體中文、简体中文、English、日本語。初期設定で�
 
 公式サイト：<https://siomue.com/#/>
 
+**WinPE Live USB**（Windows ADK で作成した WinPE、Hiren's BootCD PE など）も作成でき、Windows のメンテナンスツールやレスキューツールを USB から直接起動できます。
+
 > **Windows インストール USB** を作成するには、姉妹プロジェクトの winUSBCreator を使ってください。Windows インストール ISO を選ぶと、BootMaker が winUSBCreator を使うよう案内します。
 
 ## ダウンロード
@@ -27,14 +29,15 @@ UI 言語：繁體中文、简体中文、English、日本語。初期設定で�
 
 | 機能 | 内容 |
 |---|---|
-| 対応形式 | `.iso`（isohybrid）、`.img` / `.raw` ディスクイメージ、圧縮形式の `.img.gz` / `.xz` / `.bz2` / `.zst` / `.zip`（展開しながら書き込みます） |
+| 対応形式 | WinPE ISO（自動でファイルコピー方式に切り替え）、`.iso`（isohybrid）、`.img` / `.raw` ディスクイメージ、圧縮形式の `.img.gz` / `.xz` / `.bz2` / `.zst` / `.zip`（展開しながら書き込みます） |
 | イメージ解析 | MBR / GPT / ISO9660 / El Torito を Python だけで読み取るので、マウントは不要です。ディストリビューション名、BIOS / UEFI で起動できるか、EFI アーキテクチャ、Persistence に対応しているかを表示します |
-| 誤操作の防止 | CD 専用（isohybrid ではない）ISO と Windows インストール ISO は USB から起動できないため、選んだ時点で受け付けません。システムディスクと内蔵ディスクは一覧に表示されません |
+| 誤操作の防止 | CD 専用の ISO（isohybrid でも WinPE でもないもの）と Windows インストール ISO は USB から起動できないため、選んだ時点で受け付けません。システムディスクと内蔵ディスクは一覧に表示されません |
 | SHA-256 チェック | イメージと同じフォルダにある `SHA256SUMS`・`*.sha256`・Fedora の `CHECKSUM` などを自動で読み込みます。公式の値を貼り付けて比較することもできます |
 | 書き込み | macOS 標準の `authopen` を使うので、管理者認証は **1 回** だけです。`/dev/rdiskN` に直接書き込み、速度と残り時間を表示します。いつでもキャンセルできます |
 | 読み戻し検証 | 書き込み後にイメージ全体を読み戻して SHA-256 を比較し、故障した USB や偽容量の USB を見つけます |
 | Persistence | イメージの後ろの空き領域に ext4 パーティションを追加します（MBR と GPT の両方に対応）。Ubuntu / Mint / Pop!_OS など casper 系はラベル `writable` を使います。Debian Live / Kali など live-boot 系はラベル `persistence` を使い、`persistence.conf` も作成します |
 | Live OS を入手 | 主要な Live OS（デスクトップ、セキュリティ、レスキュー、軽量）の公式ダウンロードページをメニューにまとめています。★ は Persistence に対応しているものです |
+| WinPE Live USB | MBR + FAT32 でフォーマットし、ISO 内のファイルをコピーします。UEFI は `EFI/BOOT/bootx64.efi` を直接読み込み（セキュアブート対応）、レガシー BIOS は GRUB2 経由で `bootmgr` を読み込みます。UDF のみの ISO にも対応しています |
 | USB の初期化 | 使い終わった Live USB を消去し、ワンクリックで通常の exFAT USB に戻します |
 
 ## 仕組み
@@ -46,6 +49,20 @@ UI 言語：繁體中文、简体中文、English、日本語。初期設定で�
 | 書き込み | 4 MiB 単位で順に書き込みます。古いバックアップ GPT が残っていると一部のシステムが誤認識するため、最初に USB の最後の 1 MiB を消去します |
 | Persistence のパーティションテーブル | MBR の場合は、空いているエントリに 0x83 のパーティションを追加します。GPT の場合、ISO のバックアップ GPT はディスクの末尾ではなくイメージの末尾にあります。そこでバックアップ GPT をディスクの末尾に作り直し、使用可能な範囲を広げ、保護 MBR を更新して CRC32 を再計算します |
 | Persistence のファイルシステム | `mke2fs` でまず手元に ext4 の**スパースファイル**を作り、データのある部分だけを USB に書き込みます。そのため 32 GB の領域でも書き込みは数百 MB で済みます。パーティションテーブルは最後に書き込みます |
+
+## WinPE Live USB
+
+WinPE ISO はたいてい CD 専用（isohybrid ではない）なので、そのままバイト単位で USB に書き込んでも起動しません。そこで BootMaker は WinPE を検出すると（ルートに `bootmgr` + `boot/BCD` または `EFI/Microsoft/Boot/BCD` があり、`sources/install.wim` がない場合）、自動でファイルコピー方式に切り替えます。
+
+| 手順 | 方法 |
+|---|---|
+| 検出 | ISO9660 / Joliet は直接読み取ります。UDF のみの ISO（Windows の `oscdimg -u2`）は読み取り専用でマウントしてから確認します |
+| フォーマット | macOS：`diskutil eraseDisk FAT32 WINPE MBRFormat`。Windows：`diskpart` でアクティブな FAT32 パーティションを作成します。diskpart は 32 GB を超える FAT32 ボリュームを作れないため、それより大きい USB では先頭の 32 GB だけを使います |
+| UEFI 起動 | ファームウェアが FAT32 から `EFI/BOOT/bootx64.efi` を直接読み込みます（Microsoft 署名済みなのでセキュアブートでも起動できます） |
+| レガシー BIOS 起動 | MBR に GRUB2 のブートコードを、パーティション前の 1 MiB の隙間に core.img を書き込みます。既存のパーティションテーブルはそのままで、アクティブフラグだけを設定します。起動時に GRUB が `/winusb.tag` で USB のパーティションを見つけ、`ntldr /bootmgr` で Windows ブートマネージャーに制御を渡します |
+| コピー | ISO を読み取り専用でマウントし、ファイルを 1 つずつ USB にコピーします（1 ファイルあたり FAT32 の上限 4 GB まで） |
+
+起動方法は通常の Live USB と同じで、起動メニューで「UEFI: <USB 名>」または「USB HDD: <USB 名>」を選びます。WinPE はファイルコピー方式のため、ドライブ全体の読み戻し検証と Persistence には対応していません。
 
 ## インストール（ソースから実行）
 
@@ -100,6 +117,7 @@ Fedora Live は Persistence に対応していません。Tails では内蔵の 
 - イメージは isohybrid ISO かディスクイメージである必要があります。CD/DVD 専用の ISO は使えません。
 - Persistence には、パーティションテーブルのある非圧縮イメージと、512 バイトセクタの USB が必要です。起動パラメータは手動で追加する必要があります（上の表を参照）。
 - `.zst` を読み込むには、Python 3.14 以上か `zstd` コマンドが必要です。
+- WinPE をレガシー BIOS で起動するには、ISO のルートに `bootmgr` と `boot/BCD` があり、USB が 512 バイトセクタである必要があります。条件を満たさない場合は UEFI でのみ起動します。WinPE 内の 1 ファイルは 4 GB を超えられません。
 
 ## Windows 版について
 
@@ -113,8 +131,9 @@ Fedora Live は Persistence に対応していません。Tails では内蔵の 
 ```
 main.py                  エントリポイント
 bootmaker/splash.py      起動画面（最低 5 秒表示、進捗バーのアニメーション、実際のバージョン番号を表示）
+bootmaker/winpe.py       WinPE のファイルコピー方式（ファイル一覧、GRUB によるレガシー BIOS ブートコード）
 bootmaker/winplat.py     Windows 用の実装（Get-Disk / diskpart / 物理ディスクのロック）
-bootmaker/assets/        起動画面の画像 splash.jpg
+bootmaker/assets/        起動画面の画像 splash.jpg、grub_boot.img / grub_core.img（WinPE のレガシー BIOS 起動用 GRUB2 イメージ）
 bootmaker/gui.py         PyQt6 メインウィンドウ
 bootmaker/worker.py      バックグラウンド処理（解析 / SHA-256 / 書き込み / 検証 / Persistence / 初期化）
 bootmaker/image.py       イメージ解析：MBR / GPT / ISO9660 / El Torito / 展開ストリーム
@@ -126,6 +145,7 @@ bootmaker/system.py      ディスクの一覧 / アンマウント / 初期化�
 bootmaker/i18n.py        UI 文字列（zh_TW / zh_CN / en / ja）
 tests/test_core.py       USB 不要のユニットテスト
 tools/build_e2fsprogs.sh mke2fs をビルド（パッケージ用）
+tools/build_bios_boot.sh GRUB イメージを再ビルド（brew install i686-elf-grub が必要）
 tools/build_app.sh       .app と .dmg を作成
 BootMaker.spec           PyInstaller の設定（macOS は .app / Windows は単一 .exe）
 .github/workflows/       GitHub Actions のビルドワークフロー
@@ -140,6 +160,7 @@ BootMaker.spec           PyInstaller の設定（macOS は .app / Windows は単
 
 ユニットテストでは次の項目を確認します。
 
+- WinPE の検出（ISO9660 と UDF のみの ISO）とレガシー BIOS ブートコード
 - パーティションテーブルの解析と編集（編集後の GPT が有効かどうかを macOS の `hdiutil imageinfo` で確認）
 - ISO9660 の読み取り
 - 展開ストリーム
@@ -189,5 +210,7 @@ python -m PyInstaller --noconfirm --clean BootMaker.spec      # dist\BootMaker.e
 UI の文字列はすべて [bootmaker/i18n.py](bootmaker/i18n.py) の `STRINGS` にあります。各項目は 繁體中文、简体中文、English、日本語 の順に並んでいます。
 
 ## ライセンスについて
+
+`bootmaker/assets/grub_*.img` は改変していない GNU GRUB 2.12（GPLv3）からビルドしたものです。ソースコード：<https://www.gnu.org/software/grub/>
 
 パッケージ版には、改変していない e2fsprogs（`mke2fs`、GPLv2）からビルドした実行ファイルを同梱しています。ソースコード：<https://e2fsprogs.sourceforge.net/>

@@ -243,3 +243,65 @@ def restore_usb(ident: str, label: str) -> str:
     run(["diskutil", "unmountDisk", "force", dev], check=False)
     return run(["diskutil", "eraseDisk", "ExFAT", label, "MBRFormat", dev]).stdout.decode(
         errors="replace").strip()
+
+
+# ---------------------------------------------------------------- ISO 掛載 / FAT32 (WinPE 複製檔案模式)
+
+
+def mount_iso(path: str):
+    """唯讀掛載 ISO，回傳 (根目錄, handle)；handle 交給 unmount_iso()。"""
+    if IS_WIN:
+        return winplat.mount_iso(path)
+    data = run_plist(["hdiutil", "attach", "-readonly", "-nobrowse", "-noverify", "-noautofsck",
+                      "-plist", path])
+    mount, devs = None, []
+    for ent in data.get("system-entities", []):
+        if ent.get("dev-entry"):
+            devs.append(ent["dev-entry"])
+        if ent.get("mount-point") and mount is None:
+            mount = ent["mount-point"]
+    if not mount:
+        unmount_iso(devs)
+        raise CommandError(tr("s_no_mountpoint"))
+    return mount, devs
+
+
+def unmount_iso(handle) -> None:
+    if IS_WIN:
+        winplat.unmount_iso(handle)
+        return
+    for d in handle[:1]:  # 只需要卸載最上層的 dev entry
+        if run(["hdiutil", "detach", d], check=False).returncode != 0:
+            run(["hdiutil", "detach", "-force", d], check=False)
+
+
+def format_fat32(disk: Disk, label: str) -> str:
+    """清除 USB 並建立 MBR + FAT32 分割區，回傳掛載點。"""
+    if IS_WIN:
+        return winplat.format_fat32(disk.identifier, disk.size, label)
+    dev = f"/dev/{disk.identifier}"
+    run(["diskutil", "unmountDisk", "force", dev], check=False)
+    run(["diskutil", "eraseDisk", "FAT32", label, "MBRFormat", dev])
+    mp = mount_fat_partition(disk.identifier)
+    if not mp:
+        raise CommandError(tr("s_no_mountpoint"))
+    return mp
+
+
+def mount_fat_partition(ident: str, tries: int = 20) -> str | None:
+    """(macOS) 掛載磁碟的第一個分割區並回傳掛載點；寫入 MBR 後系統會重新偵測，稍等一下。"""
+    import time
+
+    for _ in range(tries):
+        try:
+            data = run_plist(["diskutil", "list", "-plist", ident])
+            part = next(p["DeviceIdentifier"] for e in data.get("AllDisksAndPartitions", [])
+                        if e.get("DeviceIdentifier") == ident for p in e.get("Partitions", [])[:1])
+            mp = disk_info(part).get("MountPoint")
+            if mp:
+                return mp
+            run(["diskutil", "mount", part], check=False)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.5)
+    return None

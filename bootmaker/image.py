@@ -498,7 +498,9 @@ class ImageInfo:
     is_iso: bool = False
     volume_id: str = ""
     distro: str = ""
-    family: str = ""  # casper / debian-live / fedora / arch / windows / ""
+    family: str = ""  # casper / debian-live / fedora / arch / windows / winpe / ""
+    write_mode: str = "raw"  # raw = 逐位元組寫入；files = 格式化 FAT32 後複製檔案 (WinPE)
+    has_bootmgr: bool = False  # 根目錄有 bootmgr + BCD (WinPE 傳統 BIOS 開機需要)
     bios_boot: bool = False
     uefi_boot: bool = False
     uefi_eltorito_only: bool = False  # 只有光碟 El Torito 有 UEFI，USB 分割表沒有 ESP
@@ -542,14 +544,22 @@ def analyze(path: str) -> ImageInfo:
                 iso = Iso9660(fh)
                 _analyze_iso(info, iso)
         except ValueError:
-            pass  # 不是 ISO9660 (例如 .img 磁碟映像)
+            # 不是 ISO9660：可能是只有 UDF 的光碟映像 (Windows oscdimg -u2)，或 .img 磁碟映像
+            info.is_iso = _is_udf(head)
     elif len(head) >= 17 * ISO_BLOCK and head[16 * ISO_BLOCK + 1:16 * ISO_BLOCK + 6] == b"CD001":
         info.is_iso = True
         info.volume_id = head[16 * ISO_BLOCK + 40:16 * ISO_BLOCK + 72].decode(
             "ascii", errors="replace").strip(" \x00")
 
+    if info.is_iso and not info.table.scheme and info.family not in ("windows", "winpe"):
+        # 非 isohybrid：可能是只有 UDF 檔案系統的 Windows / WinPE ISO，掛載後再檢查一次
+        _probe_mounted(info)
+
     if info.family == "windows":
         raise ImageError(tr("i_windows"))
+    if info.family == "winpe":
+        _finish_winpe(info)
+        return info
 
     t = info.table
     if any(p.is_esp for p in t.partitions):
@@ -582,8 +592,7 @@ def _analyze_iso(info: ImageInfo, iso: Iso9660) -> None:
     if 0xEF in plats or info.efi_arch:
         info.uefi_eltorito_only = True  # 若分割表有 ESP，analyze() 會改回 False
 
-    if exists("/sources/install.wim") or exists("/sources/install.esd") or exists("/sources/install.swm"):
-        info.family = "windows"
+    if _classify_windows(info, exists, lambda p: iso.read_file(p, 1) is not None):
         return
 
     disk_info = iso.read_file("/.disk/info", 4096)
@@ -606,6 +615,90 @@ def _analyze_iso(info: ImageInfo, iso: Iso9660) -> None:
         info.notes.append(("n_tails", {}))
     if info.family == "fedora":
         info.notes.append(("n_fedora", {}))
+
+
+def _is_udf(head: bytes) -> bool:
+    """UDF 的 Volume Recognition Sequence 從第 16 個 2048 位元組磁區開始 (BEA01 / NSR02 / NSR03)。"""
+    for lba in range(16, 32):
+        ident = head[lba * ISO_BLOCK + 1:lba * ISO_BLOCK + 6]
+        if ident in (b"NSR02", b"NSR03"):
+            return True
+        if ident not in (b"BEA01", b"CD001", b"CDW02", b"TEA01", b"BOOT2"):
+            break
+    return False
+
+
+# ---------------------------------------------------------------- Windows / WinPE
+
+_WIN_INSTALL = ("/sources/install.wim", "/sources/install.esd", "/sources/install.swm")
+
+
+def _classify_windows(info: ImageInfo, exists, is_file) -> bool:
+    """Windows 安裝 ISO → family=windows；WinPE (有 bootmgr / BCD 但沒有安裝映像) → family=winpe。"""
+    if any(exists(p) for p in _WIN_INSTALL):
+        info.family = "windows"
+        return True
+    bios = is_file("/bootmgr") and exists("/boot/bcd")
+    uefi = exists("/efi/microsoft/boot/bcd") and any(
+        exists(f"/efi/boot/{n}") for n in ("bootx64.efi", "bootaa64.efi", "bootia32.efi"))
+    if not (bios or uefi):
+        return False
+    info.family = "winpe"
+    info.write_mode = "files"
+    info.has_bootmgr = bios
+    if exists("/hbcd_pe.ini"):
+        info.distro = "Hiren's BootCD PE"
+    elif exists("/sources/boot.wim") and not info.distro:
+        info.distro = "Windows PE"
+    for arch, fname in (("x64", "bootx64.efi"), ("arm64", "bootaa64.efi"), ("ia32", "bootia32.efi")):
+        if exists(f"/efi/boot/{fname}") and arch not in info.efi_arch:
+            info.efi_arch.append(arch)
+    return True
+
+
+def _ci_path(root: str, rel: str) -> str | None:
+    """在實際檔案系統中以不分大小寫的方式找出路徑。"""
+    cur = root
+    for part in [p for p in rel.strip("/").split("/") if p]:
+        try:
+            names = os.listdir(cur)
+        except OSError:
+            return None
+        hit = next((n for n in names if n.lower() == part.lower()), None)
+        if hit is None:
+            return None
+        cur = os.path.join(cur, hit)
+    return cur
+
+
+def _probe_mounted(info: ImageInfo) -> None:
+    from . import system
+
+    try:
+        root, handle = system.mount_iso(info.path)
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        if not info.volume_id:
+            info.volume_id = os.path.basename(root.rstrip("/\\"))
+        _classify_windows(info, lambda p: _ci_path(root, p) is not None,
+                          lambda p: (q := _ci_path(root, p)) is not None and os.path.isfile(q))
+    finally:
+        system.unmount_iso(handle)
+
+
+def _finish_winpe(info: ImageInfo) -> None:
+    from . import winpe
+
+    info.uefi_boot = bool(info.efi_arch)
+    info.uefi_eltorito_only = False
+    info.bios_boot = info.has_bootmgr and winpe.assets_available()
+    info.notes = [n for n in info.notes if n[0] != "n_uefi_cd_only"]
+    info.notes.append(("n_winpe", {}))
+    if not info.has_bootmgr:
+        info.notes.append(("n_winpe_no_bios", {}))
+    if not info.distro:
+        info.distro = info.volume_id or "Windows PE"
 
 
 _LABELS = {

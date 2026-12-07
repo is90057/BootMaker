@@ -34,6 +34,9 @@ CATALOG: list[LiveOS] = [
     LiveOS("Tiny Core Linux", "http://tinycorelinux.net/downloads.html", "lightweight"),
     LiveOS("Puppy Linux", "https://puppylinux-woof-ce.github.io/", "lightweight"),
     LiveOS("Arch Linux", "https://archlinux.org/download/", "lightweight"),
+    LiveOS("Hiren's BootCD PE", "https://www.hirensbootcd.org/download/", "winpe"),
+    LiveOS("Windows PE (Windows ADK)",
+           "https://learn.microsoft.com/windows-hardware/manufacture/desktop/winpe-intro", "winpe"),
 ]
 
-CATEGORIES = ("desktop", "security", "rescue", "lightweight")
+CATEGORIES = ("desktop", "security", "rescue", "lightweight", "winpe")

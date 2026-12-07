@@ -103,6 +103,47 @@ def format_exfat(ident: str, label: str) -> str:
                      "create partition primary", f"format fs=exfat quick label={label}", "assign"])
 
 
+def _ps_quote(s: str) -> str:
+    return "'" + s.replace("'", "''") + "'"
+
+
+def mount_iso(path: str) -> tuple[str, str]:
+    """掛載 ISO，回傳 (根目錄如 'E:\\', 卸載用的路徑)。"""
+    letter = powershell(
+        f"$img = Mount-DiskImage -ImagePath {_ps_quote(path)} -PassThru; "
+        "Start-Sleep -Milliseconds 500; ($img | Get-Volume).DriveLetter").strip()
+    if not letter:
+        unmount_iso(path)
+        raise RuntimeError("Mount-DiskImage: no drive letter")
+    return f"{letter[0]}:\\", path
+
+
+def unmount_iso(path: str) -> None:
+    try:
+        powershell(f"Dismount-DiskImage -ImagePath {_ps_quote(path)} | Out-Null")
+    except Exception:
+        pass
+
+
+FAT32_MAX_MB = 32000  # diskpart 的 format fs=fat32 只能用在 32 GB 以下的磁碟區
+
+
+def format_fat32(ident: str, size: int, label: str) -> str:
+    """清除並建立 MBR + 單一 FAT32 作用中分割區，回傳磁碟機根目錄 (例如 'F:\\')。"""
+    create = "create partition primary"
+    if size > FAT32_MAX_MB * 1000**2:
+        create += f" size={FAT32_MAX_MB}"
+    n = disk_number(ident)
+    diskpart([f"select disk {n}", "clean", "convert mbr", create,
+              f"format fs=fat32 quick label={label}", "active", "assign"])
+    letter = powershell(
+        f"(Get-Partition -DiskNumber {n} | Where-Object DriveLetter | Select-Object -First 1).DriveLetter"
+    ).strip()
+    if not letter:
+        raise RuntimeError("no drive letter assigned")
+    return f"{letter[0]}:\\"
+
+
 def is_admin() -> bool:
     if sys.platform != "win32":
         return True

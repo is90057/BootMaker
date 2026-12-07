@@ -299,3 +299,80 @@ def test_persistence_end_to_end(tmp_path):
         dbg = os.path.join(os.path.dirname(e2), "debugfs")
         out = subprocess.run([dbg, "-R", "cat /persistence.conf", str(part)], capture_output=True, text=True)
         assert "/ union" in out.stdout
+
+
+# ---------------------------------------------------------------- WinPE
+
+
+def make_winpe_tree(root, install=False, bootmgr=True):
+    files = {
+        "EFI/BOOT/BOOTX64.EFI": b"MZ" + bytes(100),
+        "EFI/Microsoft/Boot/BCD": b"regf",
+        "sources/boot.wim": b"MSWIM\0\0\0" + os.urandom(3000),
+        "Boot/BCD": b"regf",
+    }
+    if bootmgr:
+        files["bootmgr"] = os.urandom(4000)
+    if install:
+        files["sources/install.wim"] = b"MSWIM"
+    for rel, data in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+
+
+def _mkiso(tmp_path, name, fs_args, **kw):
+    root = tmp_path / (name + "_root")
+    make_winpe_tree(root, **kw)
+    iso = tmp_path / (name + ".iso")
+    subprocess.run(["hdiutil", "makehybrid", *fs_args, "-default-volume-name", "WINPE_TEST",
+                    "-o", str(iso), str(root)], check=True, capture_output=True)
+    return iso
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS hdiutil")
+@pytest.mark.parametrize("fs_args", [["-iso", "-joliet"], ["-udf"]], ids=["iso9660", "udf-only"])
+def test_winpe_detection(tmp_path, fs_args):
+    info = image.analyze(str(_mkiso(tmp_path, "pe", fs_args)))
+    assert info.family == "winpe" and info.write_mode == "files"
+    assert info.has_bootmgr and info.bios_boot and info.uefi_boot and info.efi_arch == ["x64"]
+    assert info.persistence is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS hdiutil")
+def test_windows_installer_still_rejected(tmp_path):
+    with pytest.raises(image.ImageError, match="winUSBCreator"):
+        from bootmaker import i18n
+        i18n.set_language("en")
+        image.analyze(str(_mkiso(tmp_path, "win", ["-udf"], install=True)))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS hdiutil")
+def test_winpe_uefi_only(tmp_path):
+    info = image.analyze(str(_mkiso(tmp_path, "uefi", ["-iso", "-joliet"], bootmgr=False)))
+    assert info.family == "winpe" and not info.has_bootmgr and not info.bios_boot and info.uefi_boot
+
+
+def test_build_bios_head_keeps_partition_table():
+    from bootmaker import winpe
+
+    head = bytearray(2048 * SECTOR)
+    head[0x1B8:0x1BC] = b"SIGN"
+    entry = bytearray(16)
+    entry[4] = 0x0C
+    struct.pack_into("<II", entry, 8, 2048, 2048 * 100)
+    head[446:462] = entry
+    head[510:512] = b"\x55\xaa"
+    out = winpe.build_bios_head(bytes(head))
+    assert len(out) == len(head)
+    boot = (winpe.ASSETS / "grub_boot.img").read_bytes()
+    core = (winpe.ASSETS / "grub_core.img").read_bytes()
+    assert out[0x1BE] == 0x80 and out[0x1BF:0x1FE] == head[0x1BF:0x1FE]  # 分割表只改作用中旗標
+    assert out[0x1B8:0x1BC] == b"SIGN" and out[510:512] == b"\x55\xaa"
+    assert struct.unpack_from("<Q", out, 0x5C)[0] == 1 and out[0x66:0x68] == b"\x90\x90"
+    assert out[2:0x5C] == boot[2:0x5C]
+    assert out[SECTOR:SECTOR + len(core)] == core
+    with pytest.raises(winpe.WinPEError):  # 空隙不足
+        small = bytearray(head[:SECTOR * 64])
+        struct.pack_into("<I", small, 446 + 8, 64)
+        winpe.build_bios_head(bytes(small))

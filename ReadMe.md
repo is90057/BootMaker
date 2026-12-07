@@ -10,6 +10,8 @@ Python + PyQt6 圖形介面，支援 **UEFI** 與 **傳統 BIOS** 開機、寫�
 
 官方網站：<https://siomue.com/#/>
 
+也支援 **WinPE Live USB** (Windows ADK 產生的 WinPE、Hiren's BootCD PE 等)，可直接開機執行 Windows 維護與救援工具。
+
 > 要製作 **Windows 安裝 USB** 請使用姊妹專案 winUSBCreator；BootMaker 偵測到 Windows 安裝 ISO 時會提示改用它。
 
 ## 下載
@@ -27,14 +29,15 @@ Python + PyQt6 圖形介面，支援 **UEFI** 與 **傳統 BIOS** 開機、寫�
 
 | 功能 | 說明 |
 |---|---|
-| 支援格式 | `.iso` (isohybrid)、`.img` / `.raw` 磁碟映像，以及壓縮檔 `.img.gz` / `.xz` / `.bz2` / `.zst` / `.zip` (邊解壓邊寫入) |
+| 支援格式 | WinPE ISO (自動改用複製檔案模式)、`.iso` (isohybrid)、`.img` / `.raw` 磁碟映像，以及壓縮檔 `.img.gz` / `.xz` / `.bz2` / `.zst` / `.zip` (邊解壓邊寫入) |
 | 映像分析 | 以純 Python 讀取 MBR / GPT / ISO9660 / El Torito，顯示發行版名稱、BIOS / UEFI 開機能力、EFI 架構、是否支援 Persistence；不需要掛載 |
-| 防呆 | 純光碟 ISO (非 isohybrid) 與 Windows 安裝 ISO 會直接擋下，避免做出無法開機的 USB；系統磁碟與內接磁碟不會出現在清單中 |
+| 防呆 | 無法開機的純光碟 ISO (非 isohybrid、也不是 WinPE) 與 Windows 安裝 ISO 會直接擋下，避免做出無法開機的 USB；系統磁碟與內接磁碟不會出現在清單中 |
 | SHA-256 檢查 | 自動讀取同資料夾的 `SHA256SUMS`、`*.sha256`、Fedora `CHECKSUM` 等校驗檔，或貼上官方公布的值比對 |
 | 寫入 | 透過 macOS 內建 `authopen` 只要求**一次**管理員授權，直接寫入 `/dev/rdiskN`，顯示速度與剩餘時間，可隨時取消 |
 | 讀回驗證 | 寫入後讀回整個映像並比對 SHA-256，可抓出故障或假容量的隨身碟 |
 | Persistence | 在映像後方的空間新增 ext4 分割區 (MBR 與 GPT 映像皆可)：Ubuntu / Mint / Pop!_OS 等 casper 系用標籤 `writable`，Debian Live / Kali 等 live-boot 系用標籤 `persistence` 並寫入 `persistence.conf` |
 | 取得 Live OS | 選單內整理常見 Live OS (桌面、資安、救援、輕量) 的官方下載頁面，★ 表示可建立 Persistence |
+| WinPE Live USB | 格式化成 MBR + FAT32 並複製 ISO 內的檔案；UEFI 直接載入 `EFI/BOOT/bootx64.efi` (支援安全開機)，傳統 BIOS 由 GRUB2 載入 `bootmgr`。支援只有 UDF 檔案系統的 ISO |
 | 還原 USB | 用完後一鍵把 Live USB 清除並格式化回一般 exFAT 隨身碟 |
 
 ## 原理
@@ -46,6 +49,20 @@ Python + PyQt6 圖形介面，支援 **UEFI** 與 **傳統 BIOS** 開機、寫�
 | 寫入 | 4 MiB 區塊依序寫入；先清除 USB 最後 1 MiB (舊的備份 GPT 會讓部分系統誤判) |
 | Persistence 分割表 | MBR：在空白項目加入 0x83 分割區。GPT：ISO 的備份 GPT 位於映像結尾而不是磁碟結尾，因此會重建備份 GPT 到磁碟最後、延伸可用範圍、更新保護性 MBR 並重新計算 CRC32 |
 | Persistence 檔案系統 | 用 `mke2fs` 在本機建立 ext4 **稀疏檔**，再只把有資料的區段寫到 USB (32 GB 的分割區也只需寫入數百 MB)；分割表最後才寫入 |
+
+## WinPE Live USB
+
+WinPE ISO 通常只能燒成光碟 (不是 isohybrid)，逐位元組寫入 USB 無法開機，所以 BootMaker 偵測到 WinPE (根目錄有 `bootmgr` + `boot/BCD` 或 `EFI/Microsoft/Boot/BCD`，且沒有 `sources/install.wim`) 時會自動改用「複製檔案」模式：
+
+| 步驟 | 做法 |
+|---|---|
+| 偵測 | ISO9660 / Joliet 直接讀取；只有 UDF 檔案系統的 ISO (Windows `oscdimg -u2`) 會先唯讀掛載再檢查 |
+| 格式化 | macOS：`diskutil eraseDisk FAT32 WINPE MBRFormat`；Windows：`diskpart` 建立作用中的 FAT32 分割區 (diskpart 的 FAT32 上限為 32 GB，較大的 USB 只會使用前 32 GB) |
+| UEFI 開機 | 韌體直接從 FAT32 載入 `EFI/BOOT/bootx64.efi` (微軟簽章，支援安全開機) |
+| 傳統 BIOS 開機 | MBR 寫入 GRUB2 開機碼、core.img 放在分割區前的 1 MiB 空隙 (保留原本的分割表，只設定作用中旗標)；開機後 GRUB 以 `/winusb.tag` 找到 USB，再用 `ntldr /bootmgr` 交給 Windows 開機管理員 |
+| 複製 | 唯讀掛載 ISO 後逐檔複製到 USB (單一檔案不能超過 FAT32 的 4 GB 上限) |
+
+開機方式與一般 Live USB 相同，開機選單選「UEFI: <USB 名稱>」或「USB HDD: <USB 名稱>」。WinPE 為複製檔案模式，不進行整碟讀回驗證，也不支援 Persistence。
 
 ## 安裝 (從原始碼執行)
 
@@ -100,6 +117,7 @@ Fedora Live 不支援 Persistence；Tails 請用它內建的 Persistent Storage 
 - 映像必須是 isohybrid ISO 或磁碟映像；只能燒錄光碟的 ISO 無法使用。
 - Persistence 需要未壓縮、具分割表的映像，以及 512 bytes 磁區的 USB；開機參數需手動加入 (見上表)。
 - 讀取 `.zst` 需要 Python 3.14 以上或安裝 `zstd` 指令。
+- WinPE 的傳統 BIOS 開機需要根目錄有 `bootmgr` 與 `boot/BCD`，且 USB 為 512 bytes 磁區；否則只能用 UEFI 開機。WinPE 內單一檔案不能超過 4 GB。
 
 ## Windows 版說明
 
@@ -113,8 +131,9 @@ Fedora Live 不支援 Persistence；Tails 請用它內建的 Persistent Storage 
 ```
 main.py                  進入點
 bootmaker/splash.py      啟動畫面 (至少 5 秒，進度條動畫、顯示實際版本號)
+bootmaker/winpe.py       WinPE 複製檔案模式 (檔案清單、GRUB 傳統 BIOS 開機碼)
 bootmaker/winplat.py     Windows 平台實作 (Get-Disk / diskpart / 鎖定實體磁碟)
-bootmaker/assets/        splash.jpg 啟動畫面圖片
+bootmaker/assets/        splash.jpg 啟動畫面圖片、grub_boot.img / grub_core.img (WinPE 傳統 BIOS 開機用 GRUB2 映像)
 bootmaker/gui.py         PyQt6 主視窗
 bootmaker/worker.py      背景工作 (分析 / SHA-256 / 寫入 / 驗證 / Persistence / 還原)
 bootmaker/image.py       映像分析：MBR / GPT / ISO9660 / El Torito / 解壓縮串流
@@ -126,6 +145,7 @@ bootmaker/system.py      磁碟列表 / 卸載 / 還原 (macOS diskutil、Window
 bootmaker/i18n.py        多國語系字串 (zh_TW / zh_CN / en / ja)
 tests/test_core.py       不需要 USB 的單元測試
 tools/build_e2fsprogs.sh 編譯 mke2fs (打包用)
+tools/build_bios_boot.sh 重新建置 GRUB 映像 (需 brew install i686-elf-grub)
 tools/build_app.sh       打包 .app 與 .dmg
 BootMaker.spec           PyInstaller 設定 (macOS .app / Windows 單一 .exe)
 .github/workflows/       GitHub Actions 編譯流程
@@ -138,7 +158,7 @@ BootMaker.spec           PyInstaller 設定 (macOS .app / Windows 單一 .exe)
 .venv/bin/python -m pytest -q
 ```
 
-單元測試涵蓋分割表解析與修改 (並以 macOS `hdiutil imageinfo` 確認修改後的 GPT 有效)、ISO9660 讀取、解壓縮串流、校驗檔解析；有 `mke2fs` 時會另外執行 Persistence 端對端測試 (含 `e2fsck` 檢查)。
+單元測試涵蓋 WinPE 偵測 (ISO9660 與只有 UDF 的 ISO) 與傳統 BIOS 開機碼、分割表解析與修改 (並以 macOS `hdiutil imageinfo` 確認修改後的 GPT 有效)、ISO9660 讀取、解壓縮串流、校驗檔解析；有 `mke2fs` 時會另外執行 Persistence 端對端測試 (含 `e2fsck` 檢查)。
 
 ## 編譯與發佈
 
@@ -182,5 +202,7 @@ python -m PyInstaller --noconfirm --clean BootMaker.spec      # 產生 dist\Boot
 所有介面文字都在 [bootmaker/i18n.py](bootmaker/i18n.py) 的 `STRINGS`，每個項目依序為 繁體中文、简体中文、English、日本語。
 
 ## 授權說明
+
+`bootmaker/assets/grub_*.img` 是由未修改的 GNU GRUB 2.12 (GPLv3) 建置而成，原始碼：<https://www.gnu.org/software/grub/>
 
 打包的 App 內附由未修改的 e2fsprogs (`mke2fs`，GPLv2) 編譯的執行檔，原始碼：<https://e2fsprogs.sourceforge.net/>

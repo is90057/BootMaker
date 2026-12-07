@@ -47,7 +47,8 @@ class Target:
     # ------------------------------------------------------------ 開啟
 
     @classmethod
-    def open_disk(cls, ident: str, size: int, block_size: int, log=print) -> "Target":
+    def open_disk(cls, ident: str, size: int, block_size: int, log=print, lock: bool = True) -> "Target":
+        """lock=False (Windows)：不鎖定 / 卸載磁碟區，只寫入磁碟區以外的磁區 (例如 MBR)。"""
         if IS_WIN:
             raw = winplat.raw_path(ident)
             try:
@@ -56,9 +57,10 @@ class Target:
                 raise PermissionDenied(tr("d_need_admin_win")) from e
             except OSError as e:
                 raise _translate(e, raw) from e
-            winplat.lock_drive(fd)
             t = cls(fd, size, block_size, raw)
-            t.locked = True
+            if lock:
+                winplat.lock_drive(fd)
+                t.locked = True
             return t
         raw = f"/dev/r{ident}"
         try:

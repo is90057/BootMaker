@@ -10,6 +10,8 @@ UI languages: 繁體中文, 简体中文, English, 日本語. BootMaker follows 
 
 Website: <https://siomue.com/#/>
 
+It also makes **WinPE Live USBs** (WinPE built with the Windows ADK, Hiren's BootCD PE, etc.), so you can boot straight into Windows maintenance and rescue tools.
+
 > To make a **Windows installation USB**, use the sister project winUSBCreator. BootMaker tells you to switch to it when it detects a Windows installer ISO.
 
 ## Download
@@ -27,14 +29,15 @@ Download from [Releases](../../releases):
 
 | Feature | Details |
 |---|---|
-| Supported formats | `.iso` (isohybrid), `.img` / `.raw` disk images, and the compressed formats `.img.gz` / `.xz` / `.bz2` / `.zst` / `.zip`. Compressed images are decompressed while they're being written |
+| Supported formats | WinPE ISOs (switches to file-copy mode automatically), `.iso` (isohybrid), `.img` / `.raw` disk images, and the compressed formats `.img.gz` / `.xz` / `.bz2` / `.zst` / `.zip`. Compressed images are decompressed while they're being written |
 | Image analysis | Pure-Python parsing of MBR / GPT / ISO9660 / El Torito, with no mounting needed. BootMaker shows the distribution name, BIOS / UEFI bootability, EFI architecture and whether persistence is supported |
-| Safety checks | BootMaker refuses CD-only (non-isohybrid) ISOs and Windows installer ISOs, which wouldn't boot from USB. System and internal disks are never listed |
+| Safety checks | BootMaker refuses CD-only ISOs (neither isohybrid nor WinPE) and Windows installer ISOs, which wouldn't boot from USB. System and internal disks are never listed |
 | SHA-256 check | Reads checksum files in the image's folder automatically (`SHA256SUMS`, `*.sha256`, Fedora `CHECKSUM`, …). You can also paste the official value |
 | Writing | Asks for administrator authorization **only once**, through the built-in macOS `authopen` tool. Writes directly to `/dev/rdiskN`, shows speed and time remaining, and can be cancelled at any time |
 | Read-back verification | Reads the whole image back after writing and compares SHA-256 hashes. This catches faulty or fake-capacity drives |
 | Persistence | Adds an ext4 partition in the space after the image, on both MBR and GPT images. Ubuntu / Mint / Pop!_OS and other casper-based systems get the label `writable`. Debian Live / Kali and other live-boot systems get the label `persistence` plus a `persistence.conf` file |
 | Get a Live OS | A menu with official download pages for popular Live OSes (desktop, security, rescue, lightweight). ★ marks those that support persistence |
+| WinPE Live USB | Formats the drive as MBR + FAT32 and copies the ISO's files. UEFI loads `EFI/BOOT/bootx64.efi` directly (Secure Boot supported); legacy BIOS loads `bootmgr` through GRUB2. UDF-only ISOs are supported |
 | Restore USB | Erases a Live USB and reformats it as a normal exFAT drive in one click |
 
 ## How it works
@@ -46,6 +49,20 @@ Download from [Releases](../../releases):
 | Writing | Writes the image in 4 MiB blocks. First it clears the last 1 MiB of the drive, because a stale backup GPT there can confuse some systems |
 | Persistence partition table | MBR: adds a type 0x83 partition in an empty slot. GPT: an ISO's backup GPT sits at the end of the image, not the end of the disk. BootMaker rebuilds the backup GPT at the end of the disk, extends the usable range, updates the protective MBR and recomputes the CRC32 checksums |
 | Persistence file system | `mke2fs` builds the ext4 file system as a local **sparse file**, and only the regions that contain data are written to the USB drive. Even a 32 GB partition needs only a few hundred MB of writes. The partition table is written last |
+
+## WinPE Live USB
+
+WinPE ISOs are usually CD-only (not isohybrid), so writing them to USB byte for byte won't boot. When BootMaker detects WinPE (`bootmgr` + `boot/BCD` or `EFI/Microsoft/Boot/BCD` in the root, and no `sources/install.wim`), it switches to file-copy mode automatically:
+
+| Step | Approach |
+|---|---|
+| Detection | Reads ISO9660 / Joliet directly. UDF-only ISOs (Windows `oscdimg -u2`) are mounted read-only and checked |
+| Formatting | macOS: `diskutil eraseDisk FAT32 WINPE MBRFormat`. Windows: `diskpart` creates an active FAT32 partition. diskpart can't format FAT32 volumes over 32 GB, so on larger drives only the first 32 GB is used |
+| UEFI boot | The firmware loads `EFI/BOOT/bootx64.efi` straight from FAT32 (Microsoft-signed, so Secure Boot works) |
+| Legacy BIOS boot | GRUB2 boot code goes into the MBR and core.img into the 1 MiB gap before the partition. The existing partition table is kept; only the active flag is set. At boot, GRUB finds the USB partition by `/winusb.tag` and hands over to the Windows Boot Manager with `ntldr /bootmgr` |
+| Copying | Mounts the ISO read-only and copies every file to the USB drive. No single file can exceed FAT32's 4 GB limit |
+
+Boot it like any other Live USB: choose "UEFI: <drive name>" or "USB HDD: <drive name>" in the boot menu. Because WinPE uses file-copy mode, there's no whole-drive read-back verification and no persistence.
 
 ## Install (run from source)
 
@@ -100,6 +117,7 @@ Fedora Live doesn't support persistence. For Tails, use its built-in Persistent 
 - The image must be an isohybrid ISO or a disk image. CD/DVD-only ISOs can't be used.
 - Persistence needs an uncompressed image with a partition table, on a USB drive with 512-byte sectors. You have to add the boot parameter yourself (see the table above).
 - Reading `.zst` images needs Python 3.14+ or the `zstd` command.
+- Legacy BIOS boot for WinPE needs `bootmgr` and `boot/BCD` in the ISO's root and a USB drive with 512-byte sectors; otherwise the drive boots in UEFI mode only. No single WinPE file can exceed 4 GB.
 
 ## Windows version
 
@@ -113,8 +131,9 @@ Fedora Live doesn't support persistence. For Tails, use its built-in Persistent 
 ```
 main.py                  Entry point
 bootmaker/splash.py      Splash screen (shown at least 5 s, animated progress bar, real version number)
+bootmaker/winpe.py       WinPE file-copy mode (file list, GRUB legacy BIOS boot code)
 bootmaker/winplat.py     Windows backend (Get-Disk / diskpart / physical drive locking)
-bootmaker/assets/        splash.jpg splash image
+bootmaker/assets/        splash.jpg splash image, grub_boot.img / grub_core.img (GRUB2 images for WinPE legacy BIOS boot)
 bootmaker/gui.py         PyQt6 main window
 bootmaker/worker.py      Background jobs (analysis / SHA-256 / write / verify / persistence / restore)
 bootmaker/image.py       Image analysis: MBR / GPT / ISO9660 / El Torito / decompression streams
@@ -126,6 +145,7 @@ bootmaker/system.py      Disk listing / unmount / restore (macOS diskutil; Windo
 bootmaker/i18n.py        UI strings (zh_TW / zh_CN / en / ja)
 tests/test_core.py       Unit tests that don't need a USB drive
 tools/build_e2fsprogs.sh Builds mke2fs (for packaging)
+tools/build_bios_boot.sh Rebuilds the GRUB images (needs brew install i686-elf-grub)
 tools/build_app.sh       Builds the .app and .dmg
 BootMaker.spec           PyInstaller config (macOS .app / Windows single .exe)
 .github/workflows/       GitHub Actions build pipeline
@@ -140,6 +160,7 @@ BootMaker.spec           PyInstaller config (macOS .app / Windows single .exe)
 
 The unit tests cover:
 
+- WinPE detection (ISO9660 and UDF-only ISOs) and the legacy BIOS boot code
 - Partition table parsing and editing (macOS `hdiutil imageinfo` confirms the edited GPT is valid)
 - ISO9660 reading
 - Decompression streams
@@ -189,5 +210,7 @@ If Gatekeeper blocks a downloaded unsigned app, run `xattr -dr com.apple.quarant
 All UI text lives in `STRINGS` in [bootmaker/i18n.py](bootmaker/i18n.py). Each entry lists Traditional Chinese, Simplified Chinese, English and Japanese, in that order.
 
 ## License notes
+
+`bootmaker/assets/grub_*.img` are built from unmodified GNU GRUB 2.12 (GPLv3). Source code: <https://www.gnu.org/software/grub/>
 
 The packaged app bundles an executable built from unmodified e2fsprogs (`mke2fs`, GPLv2). Source code: <https://e2fsprogs.sourceforge.net/>

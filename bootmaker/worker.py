@@ -8,7 +8,7 @@ import time
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from . import checksum, image, persistence, system
+from . import checksum, image, persistence, system, winpe
 from .i18n import tr
 from .rawdisk import PermissionDenied, Target
 
@@ -162,6 +162,11 @@ class WriteWorker(QThread, _ProgressMixin):
             if disk.block_size != image.SECTOR:
                 raise RuntimeError(tr("p_sector"))
             persistence.plan(info.table, info.data_size or 0, disk.size, self.persist_bytes)
+        if info.write_mode == "files":
+            self._run_files()
+            self._finish()
+            return
+
         if disk.block_size != image.SECTOR:
             self.warnings.append(tr("w_4kn", bs=disk.block_size))
 
@@ -178,9 +183,12 @@ class WriteWorker(QThread, _ProgressMixin):
                 self._persistence(target, written)
         finally:
             target.close()
+        self._finish()
 
-        # 3. 退出
-        system.run(["sync"], check=False)
+    def _finish(self) -> None:
+        disk = self.disk
+        if not system.IS_WIN:  # Windows 沒有 sync 指令；檔案關閉時已寫入
+            system.run(["sync"], check=False)
         if self.eject and system.IS_MAC:
             self.stage.emit(tr("w_stage_eject"))
             time.sleep(1.0)  # 讓 macOS 重新偵測分割區，再退出
@@ -192,6 +200,97 @@ class WriteWorker(QThread, _ProgressMixin):
         self.stage.emit(tr("done"))
 
     # ------------------------------------------------------------ 步驟
+
+    def _run_files(self) -> None:
+        """WinPE：格式化 FAT32 → 寫入傳統 BIOS 開機碼 → 複製 ISO 內的檔案。"""
+        disk, info = self.disk, self.info
+        self.stage.emit(tr("w_stage_mount"))
+        root, handle = system.mount_iso(info.path)
+        try:
+            tree = winpe.scan(root)
+            self.log.emit(tr("w_tree", count=len(tree.files), size=image.human_size(tree.total_size)))
+            bad = tree.oversized()
+            if bad:
+                raise RuntimeError(tr("w_fat32_too_big", files="\n".join(bad)))
+            if tree.total_size > disk.size * 0.97:
+                raise RuntimeError(tr("w_no_space", need=image.human_size(tree.total_size),
+                                      have=image.human_size(disk.size)))
+            self._check()
+
+            # 1. 格式化成 MBR + FAT32
+            self.stage.emit(tr("w_stage_format", disk=disk.identifier))
+            target_root = system.format_fat32(disk, winpe.VOLUME_LABEL)
+            self.log.emit(tr("w_usb_mounted", path=target_root))
+
+            # 2. 傳統 BIOS 開機碼 (失敗時 USB 仍可用 UEFI 開機)
+            if info.has_bootmgr:
+                target_root = self._bios_boot(target_root)
+            else:
+                self.log.emit(tr("w_bios_skip"))
+            self._check()
+
+            # 3. 複製檔案
+            self._copy_tree(tree, target_root)
+            if info.has_bootmgr:
+                open(os.path.join(target_root, winpe.TAG_FILE), "w").close()
+            if system.IS_MAC:
+                system.run(["dot_clean", "-m", target_root], check=False)
+        finally:
+            system.unmount_iso(handle)
+
+    def _bios_boot(self, target_root: str) -> str:
+        disk = self.disk
+        self.stage.emit(tr("w_stage_bios"))
+        if disk.block_size != image.SECTOR:
+            self.warnings.append(tr("w_bios_warn", e=tr("p_sector")))
+            return target_root
+        if system.IS_MAC:
+            system.unmount_disk(disk.identifier)
+        try:
+            with Target.open_disk(disk.identifier, disk.size, disk.block_size, log=self.log.emit,
+                                  lock=False) as t:
+                head = t.pread(4 << 20, 0)
+                _idx, start, _n = winpe.first_partition(head)
+                new = winpe.build_bios_head(head[:start * image.SECTOR])
+                t.pwrite(new, 0)
+                if t.pread(len(new), 0) != new:
+                    raise winpe.WinPEError(tr("b_mismatch"))
+            self.log.emit(tr("b_done", kib=len(new) // 1024))
+        except PermissionDenied:
+            raise
+        except Exception as e:  # noqa: BLE001
+            w = tr("w_bios_warn", e=e)
+            self.warnings.append(w)
+            self.log.emit("⚠️ " + w)
+        if system.IS_MAC:
+            mp = system.mount_fat_partition(disk.identifier)
+            if not mp:
+                raise RuntimeError(tr("s_no_mountpoint"))
+            target_root = mp
+        return target_root
+
+    def _copy_tree(self, tree: winpe.Tree, target_root: str) -> None:
+        self.stage.emit(tr("w_stage_copy"))
+        self._reset_progress(tree.total_size)
+        if system.IS_MAC:  # 避免 Spotlight 在 USB 上建立索引檔
+            open(os.path.join(target_root, ".metadata_never_index"), "w").close()
+        for d in tree.dirs:
+            os.makedirs(os.path.join(target_root, d), exist_ok=True)
+        done = 0
+        for rel, _size in tree.files:
+            self._check()
+            with open(os.path.join(tree.root, rel), "rb") as fin, \
+                    open(os.path.join(target_root, rel), "wb") as fout:
+                while True:
+                    self._check()
+                    buf = fin.read(CHUNK)
+                    if not buf:
+                        break
+                    fout.write(buf)
+                    done += len(buf)
+                    self._emit(done, done / max(tree.total_size, 1))
+        self._emit(done, 1.0, force=True)
+        self.log.emit(tr("w_copied", count=len(tree.files), size=image.human_size(done)))
 
     def _write(self, target: Target) -> tuple[int, str]:
         info = self.info

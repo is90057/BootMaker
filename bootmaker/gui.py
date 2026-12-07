@@ -19,6 +19,7 @@ from .image import ImageInfo
 from .worker import PROGRESS_SCALE, HashWorker, InspectWorker, RestoreWorker, WriteWorker
 
 GB = 1000**3
+_INFO_NOTES = {"n_winpe"}  # 說明性質的提示 (灰色 ℹ️)，其餘為警告 (橘色 ⚠️)
 _settings = QSettings("siomue", APP_NAME)
 _qt_translator: QTranslator | None = None
 
@@ -323,6 +324,9 @@ class MainWindow(QMainWindow):
                                    or hashing)
         self.btn_restore.setEnabled(not self.busy and self.selected_disk() is not None)
         self.btn_hash.setEnabled(not self.busy and not hashing and self.info is not None)
+        files_mode = self.info is not None and self.info.write_mode == "files"
+        self.chk_verify.setEnabled(not self.busy and not files_mode)
+        self.chk_verify.setToolTip(tr("verify_files_tip") if files_mode else "")
         self._update_persist_ui()
 
     # ------------------------------------------------------------ 權限 / 工具
@@ -448,7 +452,10 @@ class MainWindow(QMainWindow):
             return
         yes, no = "✅", "—"
         size = image.human_size(info.data_size) if info.data_size else tr("unknown")
-        kind = "ISO (isohybrid)" if info.is_iso else tr("disk_image")
+        if info.write_mode == "files":
+            kind = tr("kind_winpe")
+        else:
+            kind = "ISO (isohybrid)" if info.is_iso else tr("disk_image")
         if info.compression:
             kind += f" · {info.compression}"
         lines = [tr("info_summary", name=info.name, kind=kind, size=size)]
@@ -458,11 +465,16 @@ class MainWindow(QMainWindow):
         if info.efi_arch:
             boot.append("EFI: " + ", ".join(info.efi_arch))
         table = {"gpt": "GPT", "mbr": "MBR"}.get(info.table.scheme, "?")
+        if info.write_mode == "files":
+            table = "MBR + FAT32"
         lines.append(tr("info_boot", boot="　".join(boot), table=table))
         cfg = info.persistence
         lines.append(tr("info_persist_yes", label=cfg["label"]) if cfg else tr("info_persist_no"))
         for key, kw in info.notes:
-            lines.append(f"<span style='color:#c80'>⚠️ {tr(key, **kw)}</span>")
+            if key in _INFO_NOTES:
+                lines.append(f"<span style='color:gray'>ℹ️ {tr(key, **kw)}</span>")
+            else:
+                lines.append(f"<span style='color:#c80'>⚠️ {tr(key, **kw)}</span>")
         self.img_info.setText("<br>".join(lines))
 
     # ------------------------------------------------------------ SHA-256
