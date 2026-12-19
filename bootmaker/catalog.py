@@ -25,6 +25,8 @@ CATALOG: list[LiveOS] = [
     LiveOS("Fedora Workstation", "https://fedoraproject.org/workstation/download", "desktop"),
     LiveOS("openSUSE Tumbleweed", "https://get.opensuse.org/tumbleweed/", "desktop"),
     LiveOS("Manjaro", "https://manjaro.org/products/download/x86", "desktop"),
+    LiveOS("ReactOS (Windows 相容)", "https://reactos.org/download/", "desktop"),
+    LiveOS("Batocera (復古電玩)", "https://batocera.org/download", "gaming"),
     LiveOS("Kali Linux Live", "https://www.kali.org/get-kali/#kali-live", "security", True),
     LiveOS("Tails", "https://tails.net/install/", "security"),
     LiveOS("SystemRescue", "https://www.system-rescue.org/Download/", "rescue"),
@@ -39,4 +41,4 @@ CATALOG: list[LiveOS] = [
            "https://learn.microsoft.com/windows-hardware/manufacture/desktop/winpe-intro", "winpe"),
 ]
 
-CATEGORIES = ("desktop", "security", "rescue", "lightweight", "winpe")
+CATEGORIES = ("desktop", "gaming", "security", "rescue", "lightweight", "winpe")

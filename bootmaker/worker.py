@@ -8,7 +8,7 @@ import time
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from . import checksum, image, persistence, system, winpe
+from . import checksum, image, persistence, reactos, system, winpe
 from .i18n import tr
 from .rawdisk import PermissionDenied, Target
 
@@ -102,8 +102,10 @@ class WriteWorker(QThread, _ProgressMixin):
     permission_problem = pyqtSignal()
 
     def __init__(self, info: image.ImageInfo, disk: system.Disk, verify: bool = True,
-                 persist: bool = False, persist_bytes: int = 0, eject: bool = True):
+                 persist: bool = False, persist_bytes: int = 0, eject: bool = True,
+                 reactos_ramdisk: bool = False):
         super().__init__()
+        self.reactos_ramdisk = reactos_ramdisk
         self.info = info
         self.disk = disk
         self.verify = verify
@@ -147,8 +149,8 @@ class WriteWorker(QThread, _ProgressMixin):
         current = {d.identifier: d for d in system.list_external_disks()}
         if current.get(disk.identifier) != disk:
             raise RuntimeError(tr("w_disk_changed"))
-        if info.data_size is not None and info.data_size > disk.size:
-            raise RuntimeError(tr("w_no_space", need=image.human_size(info.data_size),
+        if info.need_size is not None and info.need_size > disk.size:
+            raise RuntimeError(tr("w_no_space", need=image.human_size(info.need_size),
                                   have=image.human_size(disk.size)))
         self.log.emit(tr("w_summary", name=info.name, size=image.human_size(info.data_size or info.file_size),
                          disk=disk.label))
@@ -179,6 +181,8 @@ class WriteWorker(QThread, _ProgressMixin):
             written, digest = self._write(target)
             if self.verify:
                 self._verify(target, written, digest)
+            if self.reactos_ramdisk and info.reactos_ini and info.reactos_ramdisk:
+                self._reactos_default(target)
             if self.persist:
                 self._persistence(target, written)
         finally:
@@ -345,6 +349,41 @@ class WriteWorker(QThread, _ProgressMixin):
         if h.hexdigest() != digest:
             raise RuntimeError(tr("w_verify_fail"))
         self.log.emit(tr("w_verified", sha=digest[:16]))
+
+    def _reactos_default(self, target: Target) -> None:
+        """把 USB 上 /freeldr.ini 的 DefaultOS 改成 RAM 磁碟項目 (同長度原地修改)。
+
+        ReactOS 沒有 xHCI 驅動，USB 3.0 電腦從 USB 開機會藍屏 0x7B；RAM 磁碟模式
+        由 FreeLoader 用 BIOS 讀進整個磁碟，就不再需要 USB 驅動。失敗只當警告。
+        """
+        entry = self.info.reactos_ramdisk
+        self.stage.emit(tr("w_stage_reactos"))
+        try:
+            lba, size = self.info.reactos_ini
+            start = lba * image.ISO_BLOCK
+            bs = target.block_size
+            a = start // bs * bs
+            b = -(-(start + size) // bs) * bs
+            window = target.pread(b - a, a)
+            with image.Source(self.info.path) as src:
+                _read_full(src, a)  # 跳到該位置 (壓縮檔無法 seek)
+                original = _read_full(src, b - a)
+            if window != original:
+                raise RuntimeError(tr("ro_mismatch"))
+            ini = window[start - a:start - a + size]
+            patched = reactos.set_default(ini, entry)
+            new = window[:start - a] + patched + window[start - a + size:]
+            target.pwrite(new, a)
+            try:
+                os.fsync(target.fd)
+            except OSError:
+                pass
+            if target.pread(b - a, a) != new:
+                raise RuntimeError(tr("ro_verify_fail"))
+            self.log.emit(tr("w_reactos_patched", entry=entry))
+        except Exception as e:  # noqa: BLE001
+            self.warnings.append(tr("w_reactos_patch_fail", e=e))
+            self.log.emit("⚠️ " + tr("w_reactos_patch_fail", e=e))
 
     def _persistence(self, target: Target, image_size: int) -> None:
         self.stage.emit(tr("w_stage_persist"))

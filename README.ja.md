@@ -12,6 +12,8 @@ UI 言語：繁體中文、简体中文、English、日本語。初期設定で�
 
 **WinPE Live USB**（Windows ADK で作成した WinPE、Hiren's BootCD PE など）も作成でき、Windows のメンテナンスツールやレスキューツールを USB から直接起動できます。
 
+**ReactOS**（オープンソースの Windows 互換 OS）の Live USB と、レトロゲームを遊べる **Batocera** も作成できます。
+
 > **Windows インストール USB** を作成するには、姉妹プロジェクトの winUSBCreator を使ってください。Windows インストール ISO を選ぶと、BootMaker が winUSBCreator を使うよう案内します。
 
 ## ダウンロード
@@ -36,7 +38,7 @@ UI 言語：繁體中文、简体中文、English、日本語。初期設定で�
 | 書き込み | macOS 標準の `authopen` を使うので、管理者認証は **1 回** だけです。`/dev/rdiskN` に直接書き込み、速度と残り時間を表示します。いつでもキャンセルできます |
 | 読み戻し検証 | 書き込み後にイメージ全体を読み戻して SHA-256 を比較し、故障した USB や偽容量の USB を見つけます |
 | Persistence | イメージの後ろの空き領域に ext4 パーティションを追加します（MBR と GPT の両方に対応）。Ubuntu / Mint / Pop!_OS など casper 系はラベル `writable` を使います。Debian Live / Kali など live-boot 系はラベル `persistence` を使い、`persistence.conf` も作成します |
-| Live OS を入手 | 主要な Live OS（デスクトップ、セキュリティ、レスキュー、軽量）の公式ダウンロードページをメニューにまとめています。★ は Persistence に対応しているものです |
+| Live OS を入手 | 主要な Live OS（デスクトップ、ゲーム、セキュリティ、レスキュー、軽量）の公式ダウンロードページをメニューにまとめています。★ は Persistence に対応しているものです |
 | WinPE Live USB | MBR + FAT32 でフォーマットし、ISO 内のファイルをコピーします。UEFI は `EFI/BOOT/bootx64.efi` を直接読み込み（セキュアブート対応）、レガシー BIOS は GRUB2 経由で `bootmgr` を読み込みます。UDF のみの ISO にも対応しています |
 | USB の初期化 | 使い終わった Live USB を消去し、ワンクリックで通常の exFAT USB に戻します |
 
@@ -63,6 +65,33 @@ WinPE ISO はたいてい CD 専用（isohybrid ではない）なので、そ�
 | コピー | ISO を読み取り専用でマウントし、ファイルを 1 つずつ USB にコピーします（1 ファイルあたり FAT32 の上限 4 GB まで） |
 
 起動方法は通常の Live USB と同じで、起動メニューで「UEFI: <USB 名>」または「USB HDD: <USB 名>」を選びます。WinPE はファイルコピー方式のため、ドライブ全体の読み戻し検証と Persistence には対応していません。
+
+## Batocera（レトロゲーム）
+
+Batocera は起動するとすぐにゲームメニューが使えるレトロゲームエミュレーター OS です。公式イメージ `batocera-<ボード>-<バージョン>-<日付>.img.gz`（<https://batocera.org/download>）は完全なディスクイメージで、BootMaker は展開しながらバイト単位で書き込むため、事前に解凍する必要はありません。
+
+| 項目 | 説明 |
+|---|---|
+| 認識 | ラベルが `BATOCERA` で `batocera-boot.conf` を含む FAT32 パーティション。ボードは `boot/batocera.board` またはファイル名から判断します |
+| 起動 | PC 版（x86_64）はレガシー BIOS（syslinux）と UEFI（`EFI/BOOT/BOOTX64.EFI`、`BOOTIA32.EFI`）で起動します。FAT パーティションの種類が ESP ではなく Basic Data のため、BootMaker は FAT の中身を読んで UEFI 対応を判断します |
+| セキュアブート | 対応しています。初回起動時に MokManager が表示されたら「Enroll key from disk」を選び、USB のルートにある `ENROLL_THIS_KEY_IN_MOKMANAGER_batocera.cer` を登録するか、ファームウェア設定でセキュアブートを無効にしてください |
+| 保存領域 | Persistence なしでゲーム・セーブデータ・設定が保持されます。2 番目のパーティション `SHARE`（ext4）は初回起動時に USB 全体へ自動拡張されます（`autoresize=true`） |
+| ゲームの追加 | SHARE は ext4 のため Mac / Windows からは直接書き込めません。起動後にネットワーク共有 `\\BATOCERA\share` へ ROM と BIOS をコピーするか、Batocera のファイルマネージャー (F1) で別の USB から取り込んでください |
+| USB の容量 | .gz は展開後のサイズが分からないため、BootMaker は GPT から必要な容量を求めます（現在の x86_64 版は約 11.3 GB）。16 GB 以上の USB が必要で、容量が足りない場合は書き込み前に止めます |
+| 他のボード | Raspberry Pi（bcm2711 / bcm2712）や携帯ゲーム機などのイメージはその機器でのみ起動し、BootMaker がその旨を表示します。SD カードへの書き込み方法は同じです |
+
+## ReactOS Live USB
+
+公式の ReactOS ISO（<https://reactos.org/download/>）は isohybrid イメージなので、通常のバイト単位の書き込みで作成します。ルートに `freeldr.ini`・`loader/`・`reactos/` があれば ReactOS として認識します。
+
+| 項目 | 説明 |
+|---|---|
+| 起動モード | **レガシー BIOS のみ**。ReactOS にはまだ UEFI ブートローダーがありません。UEFI PC ではファームウェア設定で CSM / Legacy を有効にしてください |
+| USB 3.0 の問題 | ReactOS には USB 3.0 (xHCI) ドライバーがありません。FreeLoader は BIOS 経由で USB を読めますが、カーネルに切り替わると起動ディスクが見つからず `STOP 0x0000007B` で停止します |
+| RAM ディスクモード | 0.4.16 以降の ISO には、システム全体を先にメモリへ読み込む `LiveImg_RamDisk` 項目があり、カーネルが USB にアクセスする必要がなくなります。オプション「ReactOS：既定で RAM ディスクから起動」（既定でオン）を選ぶと、書き込みと検証の後に USB 上の `freeldr.ini` の `DefaultOS` をこの項目に変更します（ファイル長を変えずにその場で変更し、増えた文字数はコメント行から削ります）。他の項目も起動メニューから選べます。メモリが約 1 GB 以上必要です |
+| 旧バージョン | 0.4.15 以前には RAM ディスク項目がなく、USB 2.0 (EHCI) ポートからのみ起動できます。0.4.16 以降をお使いください |
+
+QEMU で検証済み：0.4.15 と 0.4.16 はどちらも EHCI でデスクトップまで起動します。xHCI では既定の項目が 0x7B で停止し、RAM ディスク項目ならデスクトップまで起動します。ReactOS は Persistence に対応していません。
 
 ## インストール（ソースから実行）
 
@@ -118,6 +147,7 @@ Fedora Live は Persistence に対応していません。Tails では内蔵の 
 - Persistence には、パーティションテーブルのある非圧縮イメージと、512 バイトセクタの USB が必要です。起動パラメータは手動で追加する必要があります（上の表を参照）。
 - `.zst` を読み込むには、Python 3.14 以上か `zstd` コマンドが必要です。
 - WinPE をレガシー BIOS で起動するには、ISO のルートに `bootmgr` と `boot/BCD` があり、USB が 512 バイトセクタである必要があります。条件を満たさない場合は UEFI でのみ起動します。WinPE 内の 1 ファイルは 4 GB を超えられません。
+- ReactOS はレガシー BIOS でのみ起動します。USB 3.0 の PC では 0.4.16 以降の RAM ディスクモードが必要です。
 
 ## Windows 版について
 
@@ -132,6 +162,9 @@ Fedora Live は Persistence に対応していません。Tails では内蔵の 
 main.py                  エントリポイント
 bootmaker/splash.py      起動画面（最低 5 秒表示、進捗バーのアニメーション、実際のバージョン番号を表示）
 bootmaker/winpe.py       WinPE のファイルコピー方式（ファイル一覧、GRUB によるレガシー BIOS ブートコード）
+bootmaker/reactos.py     ReactOS の freeldr.ini 解析と既定起動項目の変更
+bootmaker/batocera.py    Batocera イメージの認識（ボード、セキュアブート、内蔵の保存領域）
+bootmaker/fat.py         読み取り専用の FAT12/16/32 リーダー（ディスクイメージ内の起動パーティション）
 bootmaker/winplat.py     Windows 用の実装（Get-Disk / diskpart / 物理ディスクのロック）
 bootmaker/assets/        起動画面の画像 splash.jpg、grub_boot.img / grub_core.img（WinPE のレガシー BIOS 起動用 GRUB2 イメージ）
 bootmaker/gui.py         PyQt6 メインウィンドウ
@@ -161,6 +194,8 @@ BootMaker.spec           PyInstaller の設定（macOS は .app / Windows は単
 ユニットテストでは次の項目を確認します。
 
 - WinPE の検出（ISO9660 と UDF のみの ISO）とレガシー BIOS ブートコード
+- ReactOS の検出と freeldr.ini のその場での変更
+- FAT の読み取りと Batocera の認識（.img.gz を含む）
 - パーティションテーブルの解析と編集（編集後の GPT が有効かどうかを macOS の `hdiutil imageinfo` で確認）
 - ISO9660 の読み取り
 - 展開ストリーム

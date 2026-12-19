@@ -19,7 +19,7 @@ from .image import ImageInfo
 from .worker import PROGRESS_SCALE, HashWorker, InspectWorker, RestoreWorker, WriteWorker
 
 GB = 1000**3
-_INFO_NOTES = {"n_winpe"}  # 說明性質的提示 (灰色 ℹ️)，其餘為警告 (橘色 ⚠️)
+_INFO_NOTES = {"n_winpe", "n_batocera", "n_batocera_secureboot"}  # 說明性質的提示 (灰色 ℹ️)，其餘為警告 (橘色 ⚠️)
 _settings = QSettings("siomue", APP_NAME)
 _qt_translator: QTranslator | None = None
 
@@ -169,6 +169,11 @@ class MainWindow(QMainWindow):
         h.addWidget(self.persist_hint, 1)
         h.addWidget(self.btn_mke2fs, 0, Qt.AlignmentFlag.AlignTop)
         v.addLayout(h)
+        # ReactOS 0.4.16+：預設改用 RAM 磁碟開機 (避開 xHCI 0x7B)，只對有該項目的映像顯示
+        self.chk_reactos = QCheckBox()
+        self.chk_reactos.setChecked(True)
+        self.chk_reactos.setVisible(False)
+        v.addWidget(self.chk_reactos)
         self.chk_eject = QCheckBox()
         self.chk_eject.setChecked(True)
         self.chk_eject.setVisible(system.IS_MAC)  # Windows 寫完直接拔除即可
@@ -273,6 +278,7 @@ class MainWindow(QMainWindow):
         self.spin_label.setText(tr("persist_size"))
         self.spin_persist.setSpecialValueText(tr("persist_all"))
         self.chk_eject.setText(tr("opt_eject"))
+        self.chk_reactos.setText(tr("opt_reactos_ramdisk"))
         self.btn_mke2fs.setText(tr("brew_btn"))
         self.btn_fda.setText(tr("open_settings"))
         self.btn_restore.setText(tr("restore_btn"))
@@ -327,6 +333,10 @@ class MainWindow(QMainWindow):
         files_mode = self.info is not None and self.info.write_mode == "files"
         self.chk_verify.setEnabled(not self.busy and not files_mode)
         self.chk_verify.setToolTip(tr("verify_files_tip") if files_mode else "")
+        ramdisk = self.info.reactos_ramdisk if self.info is not None else ""
+        self.chk_reactos.setVisible(bool(ramdisk))
+        self.chk_reactos.setEnabled(not self.busy)
+        self.chk_reactos.setToolTip(tr("opt_reactos_ramdisk_tip", entry=ramdisk) if ramdisk else "")
         self._update_persist_ui()
 
     # ------------------------------------------------------------ 權限 / 工具
@@ -451,7 +461,7 @@ class MainWindow(QMainWindow):
                 self.img_info.setText("")
             return
         yes, no = "✅", "—"
-        size = image.human_size(info.data_size) if info.data_size else tr("unknown")
+        size = image.human_size(info.need_size) if info.need_size else tr("unknown")
         if info.write_mode == "files":
             kind = tr("kind_winpe")
         else:
@@ -469,7 +479,10 @@ class MainWindow(QMainWindow):
             table = "MBR + FAT32"
         lines.append(tr("info_boot", boot="　".join(boot), table=table))
         cfg = info.persistence
-        lines.append(tr("info_persist_yes", label=cfg["label"]) if cfg else tr("info_persist_no"))
+        if info.builtin_storage:
+            lines.append(tr("info_persist_builtin", label=info.builtin_storage))
+        else:
+            lines.append(tr("info_persist_yes", label=cfg["label"]) if cfg else tr("info_persist_no"))
         for key, kw in info.notes:
             if key in _INFO_NOTES:
                 lines.append(f"<span style='color:gray'>ℹ️ {tr(key, **kw)}</span>")
@@ -614,9 +627,9 @@ class MainWindow(QMainWindow):
         disk, info = self.selected_disk(), self.info
         if not disk or not info:
             return
-        if info.data_size is not None and info.data_size > disk.size:
+        if info.need_size is not None and info.need_size > disk.size:
             QMessageBox.warning(self, tr("small_usb_title"), tr(
-                "small_usb_body", need=image.human_size(info.data_size), have=image.human_size(disk.size)))
+                "small_usb_body", need=image.human_size(info.need_size), have=image.human_size(disk.size)))
             return
         if self.hash_status() == "mismatch":
             ans = QMessageBox.warning(
@@ -640,7 +653,8 @@ class MainWindow(QMainWindow):
         self._set_inputs_enabled(False)
 
         w = WriteWorker(info, disk, verify=self.chk_verify.isChecked(), persist=persist,
-                        persist_bytes=self.spin_persist.value() * GB, eject=self.chk_eject.isChecked())
+                        persist_bytes=self.spin_persist.value() * GB, eject=self.chk_eject.isChecked(),
+                        reactos_ramdisk=bool(info.reactos_ramdisk) and self.chk_reactos.isChecked())
         w.log.connect(self.append_log)
         w.stage.connect(self.stage_label.setText)
         w.stage.connect(lambda s: self.append_log(f"▶ {s}"))

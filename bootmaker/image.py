@@ -10,11 +10,13 @@ import gzip
 import io
 import lzma
 import os
+import re
 import shutil
 import struct
 import subprocess
 import uuid
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 
 from .i18n import tr
@@ -501,6 +503,11 @@ class ImageInfo:
     family: str = ""  # casper / debian-live / fedora / arch / windows / winpe / ""
     write_mode: str = "raw"  # raw = 逐位元組寫入；files = 格式化 FAT32 後複製檔案 (WinPE)
     has_bootmgr: bool = False  # 根目錄有 bootmgr + BCD (WinPE 傳統 BIOS 開機需要)
+    reactos_ini: tuple[int, int] | None = None  # ReactOS freeldr.ini 在 ISO 中的 (LBA, 大小)
+    reactos_ramdisk: str = ""  # ReactOS 從 RAM 磁碟開機的項目名稱 (USB 3.0 / xHCI 電腦需要)
+    batocera_board: str = ""  # Batocera 映像的目標板子 (x86_64 / bcm2712 …)
+    builtin_storage: str = ""  # 映像自帶、首次開機自動擴大的資料分割區 (Batocera: SHARE)
+    table_end: int | None = None  # 依分割表推算的映像大小 (壓縮檔不知道解壓縮後大小時使用)
     bios_boot: bool = False
     uefi_boot: bool = False
     uefi_eltorito_only: bool = False  # 只有光碟 El Torito 有 UEFI，USB 分割表沒有 ESP
@@ -510,6 +517,11 @@ class ImageInfo:
     @property
     def name(self) -> str:
         return self.distro or self.volume_id or os.path.basename(self.path)
+
+    @property
+    def need_size(self) -> int | None:
+        """USB 至少需要的容量：解壓縮後大小，不知道時用分割表推算。"""
+        return self.data_size or self.table_end
 
     @property
     def persistence(self) -> dict | None:
@@ -555,6 +567,9 @@ def analyze(path: str) -> ImageInfo:
         # 非 isohybrid：可能是只有 UDF 檔案系統的 Windows / WinPE ISO，掛載後再檢查一次
         _probe_mounted(info)
 
+    if not info.is_iso and info.table.scheme:
+        _analyze_disk(info, head)
+
     if info.family == "windows":
         raise ImageError(tr("i_windows"))
     if info.family == "winpe":
@@ -575,9 +590,106 @@ def analyze(path: str) -> ImageInfo:
         info.notes.append(("n_no_table", {}))
     if info.uefi_eltorito_only:
         info.notes.append(("n_uefi_cd_only", {}))
+    if info.family == "reactos":
+        info.notes.append(("n_reactos_bios", {}))
+        if not info.reactos_ramdisk:
+            info.notes.append(("n_reactos_xhci", {}))
     if info.persistence is None and info.family in PERSISTENCE:
         info.notes.append(("n_persist_unsupported_img", {}))
     return info
+
+
+# ---------------------------------------------------------------- 磁碟映像 (.img)
+
+_SCAN_LIMIT = 128 << 20  # 壓縮映像最多解壓縮到這個位置來讀取開機分割區內容
+
+
+class _ImageReader:
+    """read(offset, n) 隨機讀取映像；壓縮檔只能往後解壓縮，所以保留前面已解壓縮的內容。"""
+
+    def __init__(self, path: str, compressed: bool, head: bytes):
+        self.path, self.compressed = path, compressed
+        self._buf = bytearray(head)
+        self._src: Source | None = None
+        self._fh = None
+        self._eof = False
+
+    def __call__(self, offset: int, n: int) -> bytes | None:
+        end = offset + n
+        if not self.compressed:
+            if self._fh is None:
+                self._fh = open(self.path, "rb")
+            self._fh.seek(offset)
+            b = self._fh.read(n)
+            return b if len(b) == n else None
+        if end > _SCAN_LIMIT:
+            return None
+        if end > len(self._buf) and not self._eof:
+            if self._src is None:
+                self._src = Source(self.path)
+                self._src.__enter__()
+                skip = len(self._buf)
+                while skip:  # 跳過已經讀過的 head
+                    got = len(self._src.read(min(skip, 1 << 20)))
+                    if not got:
+                        break
+                    skip -= got
+            while len(self._buf) < end:
+                try:
+                    b = self._src.read(max(end - len(self._buf), 4 << 20))
+                except (EOFError, OSError, ValueError, zlib.error, lzma.LZMAError):
+                    b = b""  # 截斷或損毀：之後的內容當作讀不到
+                if not b:
+                    self._eof = True
+                    break
+                self._buf += b
+        return bytes(self._buf[offset:end]) if end <= len(self._buf) else None
+
+    def close(self) -> None:
+        if self._fh:
+            self._fh.close()
+        if self._src:
+            self._src.__exit__(None, None, None)
+
+
+def _table_end(head: bytes, t: PartitionTable) -> int | None:
+    """依分割表推算映像大小 (bytes)：GPT 取備份標頭位置，MBR 取最後一個分割區結尾。"""
+    if t.scheme == "gpt":
+        alt = struct.unpack_from("<Q", head, SECTOR + 32)[0]
+        if alt > 1:
+            return (max(alt + 1, t.used_end)) * SECTOR
+    return t.used_end * SECTOR or None
+
+
+_EFI_ARCH = {"bootx64.efi": "x64", "bootia32.efi": "ia32", "bootaa64.efi": "aa64",
+             "bootarm.efi": "arm", "bootriscv64.efi": "riscv64"}
+
+
+def _analyze_disk(info: ImageInfo, head: bytes) -> None:
+    """磁碟映像：讀取 FAT 分割區內容，判斷 UEFI 開機檔與特定系統 (Batocera)。"""
+    from . import batocera, fat
+
+    info.table_end = _table_end(head, info.table)
+    reader = _ImageReader(info.path, info.compression is not None, head)
+    try:
+        fats = []
+        for p in info.table.partitions[:8]:
+            if p.type.lower() in fat.FAT_MBR_TYPES or p.type.upper() in fat.FAT_GPT_TYPES:
+                try:
+                    fats.append(fat.Fat(reader, p.start * SECTOR))
+                except (ValueError, struct.error):
+                    pass
+        for fs in fats:
+            boot = fs.lookup("/EFI/BOOT")
+            for e in (fs.listdir(boot.cluster) or []) if boot and boot.is_dir else []:
+                arch = _EFI_ARCH.get(e.name.lower())
+                if arch and not e.is_dir:
+                    info.uefi_boot = True  # 卸除式媒體的韌體會從任何 FAT 分割區找 EFI/BOOT
+                    if arch not in info.efi_arch:
+                        info.efi_arch.append(arch)
+        batocera.classify(info, fats)
+    finally:
+        reader.close()
 
 
 def _analyze_iso(info: ImageInfo, iso: Iso9660) -> None:
@@ -593,6 +705,8 @@ def _analyze_iso(info: ImageInfo, iso: Iso9660) -> None:
         info.uefi_eltorito_only = True  # 若分割表有 ESP，analyze() 會改回 False
 
     if _classify_windows(info, exists, lambda p: iso.read_file(p, 1) is not None):
+        return
+    if _classify_reactos(info, iso, exists):
         return
 
     disk_info = iso.read_file("/.disk/info", 4096)
@@ -653,6 +767,25 @@ def _classify_windows(info: ImageInfo, exists, is_file) -> bool:
     for arch, fname in (("x64", "bootx64.efi"), ("arm64", "bootaa64.efi"), ("ia32", "bootia32.efi")):
         if exists(f"/efi/boot/{fname}") and arch not in info.efi_arch:
             info.efi_arch.append(arch)
+    return True
+
+
+def _classify_reactos(info: ImageInfo, iso: "Iso9660", exists) -> bool:
+    from . import reactos
+
+    if not reactos.is_reactos(exists):
+        return False
+    info.family = "reactos"
+    m = re.search(r"reactos[-_ ]?(\d+\.\d+(?:\.\d+)?)", os.path.basename(info.path), re.I)
+    info.distro = f"ReactOS {m.group(1)}" if m else "ReactOS"
+    entry = iso.lookup(reactos.INI_PATH)
+    data = iso.read_file(reactos.INI_PATH, 64 * 1024) or b""
+    if entry is not None and data:
+        info.reactos_ini = (entry.lba, entry.size)
+        text = data.decode("latin-1")
+        ram = reactos.ramdisk_entry(text)
+        if ram and reactos.default_entry(text) != ram:
+            info.reactos_ramdisk = ram
     return True
 
 

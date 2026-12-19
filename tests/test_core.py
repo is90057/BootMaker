@@ -376,3 +376,228 @@ def test_build_bios_head_keeps_partition_table():
         small = bytearray(head[:SECTOR * 64])
         struct.pack_into("<I", small, 446 + 8, 64)
         winpe.build_bios_head(bytes(small))
+
+
+# ---------------------------------------------------------------- ReactOS
+
+REACTOS_INI = """[FREELOADER]
+DefaultOS=LiveImg
+TimeOut=5
+
+[Display]
+TitleText=ReactOS LiveImg
+
+[Operating Systems]
+LiveImg="ReactOS LiveImg"
+LiveImg_Debug="ReactOS LiveImg (Debug)"
+LiveImg_RamDisk="ReactOS LiveImg in RAM"
+Setup_RamDisk="ReactOS Setup in RAM"
+
+[LiveImg]
+BootType=Windows2003
+SystemPath=multi(0)disk(0)cdrom(0)\\reactos
+Options=/MININT
+
+[LiveImg_Debug]
+BootType=Windows2003
+SystemPath=multi(0)disk(0)cdrom(0)\\reactos
+;Options=/DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /SOS /MININT
+Options=/DEBUG /MININT
+
+[Setup_RamDisk]
+BootType=Windows2003
+SystemPath=ramdisk(0)\\reactos
+Options=/MININT /RDPATH=reactos.img
+
+[LiveImg_RamDisk]
+BootType=Windows2003
+SystemPath=ramdisk(0)\\reactos
+Options=/MININT /RDPATH=
+""".replace("\n", "\r\n")
+
+
+def test_reactos_ini_helpers():
+    from bootmaker import reactos
+
+    assert reactos.default_entry(REACTOS_INI) == "LiveImg"
+    assert reactos.ramdisk_entry(REACTOS_INI) == "LiveImg_RamDisk"  # 偏好 Live 而非 Setup
+    assert reactos.ramdisk_entry(REACTOS_INI.replace("ramdisk(0)", "multi(0)")) == ""
+
+
+def test_reactos_set_default_keeps_length():
+    from bootmaker import reactos
+
+    data = REACTOS_INI.encode()
+    out = reactos.set_default(data, "LiveImg_RamDisk")
+    assert len(out) == len(data)
+    text = out.decode()
+    assert reactos.default_entry(text) == "LiveImg_RamDisk"
+    assert reactos.sections(text).keys() == reactos.sections(REACTOS_INI).keys()
+    for name in ("LiveImg", "LiveImg_RamDisk", "Setup_RamDisk"):  # 非註解內容完全不變
+        assert reactos.sections(text)[name] == reactos.sections(REACTOS_INI)[name]
+    # 改回較短的名稱：以註解補足長度
+    back = reactos.set_default(out, "LiveImg")
+    assert len(back) == len(data) and reactos.default_entry(back.decode()) == "LiveImg"
+    # 沒有註解可以縮減時拒絕修改
+    bare = "\r\n".join(l for l in REACTOS_INI.split("\r\n") if not l.startswith(";")).encode()
+    with pytest.raises(reactos.ReactOSError):
+        reactos.set_default(bare, "LiveImg_RamDisk")
+    with pytest.raises(reactos.ReactOSError):
+        reactos.set_default(b"[Display]\r\nTitleText=x\r\n", "LiveImg_RamDisk")
+
+
+def _reactos_iso(tmp_path, ini: str = REACTOS_INI):
+    root = tmp_path / "ros_root"
+    (root / "loader").mkdir(parents=True)
+    (root / "loader" / "isombr.bin").write_bytes(os.urandom(512))
+    (root / "reactos").mkdir()
+    (root / "reactos" / "ntoskrnl.exe").write_bytes(b"MZ" + os.urandom(5000))
+    (root / "freeldr.ini").write_bytes(ini.encode())
+    iso = tmp_path / "ReactOS-0.4.16-i386.iso"
+    subprocess.run(["hdiutil", "makehybrid", "-iso", "-joliet", "-default-volume-name", "ReactOS",
+                    "-o", str(iso), str(root)], check=True, capture_output=True)
+    # 模擬 isohybrid：系統區放 MBR (開機碼 + 0x96 分割區)
+    data = bytearray(iso.read_bytes())
+    data[0:440] = b"\xfa" + os.urandom(439)
+    entry = bytearray(16)
+    entry[0], entry[4] = 0x80, 0x96
+    struct.pack_into("<II", entry, 8, 0, len(data) // SECTOR)
+    data[446:462] = entry
+    data[510:512] = b"\x55\xaa"
+    iso.write_bytes(bytes(data))
+    return iso
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS hdiutil")
+def test_reactos_detection_and_patch(tmp_path):
+    from bootmaker import reactos, system
+    from bootmaker.worker import WriteWorker
+
+    iso = _reactos_iso(tmp_path)
+    info = image.analyze(str(iso))
+    assert info.family == "reactos" and info.write_mode == "raw"
+    assert info.distro == "ReactOS 0.4.16" and info.reactos_ramdisk == "LiveImg_RamDisk"
+    assert info.reactos_ini and info.reactos_ini[1] == len(REACTOS_INI)
+    assert [k for k, _ in info.notes] == ["n_reactos_bios"]
+
+    # 模擬已寫入的 USB，執行寫入後修改步驟
+    dev = tmp_path / "usb.bin"
+    raw = iso.read_bytes()
+    dev.write_bytes(raw + bytes(1024 * 1024))
+    disk = system.Disk("disk9", "test", dev.stat().st_size, "USB")
+    w = WriteWorker(info, disk, reactos_ramdisk=True)
+    target = Target.open_file(str(dev))
+    try:
+        w._reactos_default(target)
+    finally:
+        target.close()
+    assert w.warnings == []
+    out = dev.read_bytes()
+    lba, size = info.reactos_ini
+    ini = out[lba * 2048:lba * 2048 + size].decode()
+    assert reactos.default_entry(ini) == "LiveImg_RamDisk"
+    changed = [i for i in range(len(raw)) if out[i] != raw[i]]
+    assert changed and lba * 2048 <= changed[0] and changed[-1] < lba * 2048 + size  # 只動到 freeldr.ini
+    info2 = image.analyze(str(dev))
+    assert info2.family == "reactos" and info2.reactos_ramdisk == ""  # 已是預設
+
+    # USB 內容與映像不符時只產生警告，不修改
+    w2 = WriteWorker(info, disk, reactos_ramdisk=True)
+    target = Target.open_file(str(dev))
+    try:
+        w2._reactos_default(target)
+    finally:
+        target.close()
+    assert len(w2.warnings) == 1 and dev.read_bytes() == out
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS hdiutil")
+def test_reactos_without_ramdisk_entry(tmp_path):
+    ini = REACTOS_INI.replace("ramdisk(0)", "multi(0)disk(0)cdrom(0)")
+    info = image.analyze(str(_reactos_iso(tmp_path, ini)))
+    assert info.family == "reactos" and info.reactos_ramdisk == ""
+    assert [k for k, _ in info.notes] == ["n_reactos_bios", "n_reactos_xhci"]
+
+
+# ---------------------------------------------------------------- Batocera / FAT
+
+
+def _fat_image(tmp_path, name, files, fs="MS-DOS FAT32", label="BATOCERA", size="40m"):
+    """用 hdiutil 建立 GPT + FAT 的原始磁碟映像 (.img)。"""
+    src = tmp_path / (name + "_src")
+    for rel, data in files.items():
+        p = src / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    out = tmp_path / name
+    subprocess.run(["hdiutil", "create", "-size", size, "-fs", fs, "-volname", label, "-layout", "GPTSPUD",
+                    "-format", "UDTO", "-srcfolder", str(src), str(out)], check=True, capture_output=True)
+    img = tmp_path / (name + ".img")
+    (tmp_path / (name + ".cdr")).rename(img)
+    return img
+
+
+BATOCERA_FILES = {
+    "batocera-boot.conf": b"sharedevice=INTERNAL\nautoresize=true\n",
+    "boot/batocera.board": b"x86_64\n",
+    "boot/linux": os.urandom(70000),
+    "EFI/BOOT/BOOTX64.EFI": b"MZ" + bytes(5000),
+    "EFI/BOOT/BOOTIA32.EFI": b"MZ" + bytes(5000),
+    "ENROLL_THIS_KEY_IN_MOKMANAGER_batocera.cer": b"0\x82",
+}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS hdiutil")
+@pytest.mark.parametrize("fs", ["MS-DOS FAT32", "MS-DOS FAT16"])
+def test_fat_reader(tmp_path, fs):
+    from bootmaker import fat
+
+    big = os.urandom(300000)
+    img = _fat_image(tmp_path, "fat", {"Dir/Sub/Long File Name.bin": big, "a.txt": b"hello"}, fs=fs, label="TESTFAT")
+    data = img.read_bytes()
+    t = image.parse_partitions(data)
+    f = fat.Fat(lambda o, n: data[o:o + n] if o + n <= len(data) else None, t.partitions[0].start * SECTOR)
+    assert f.label == "TESTFAT" and f.bits == (32 if "32" in fs else 16)
+    assert f.read_file("/A.TXT") == b"hello"
+    assert f.read_file("/dir/sub/long file name.bin") == big  # 長檔名、跨多個叢集
+    assert f.read_file("/dir/sub/long file name.bin", 100) == big[:100]
+    assert f.lookup("/nope") is None and f.read_file("/Dir") is None
+    # 讀不到的範圍 (壓縮映像超過上限) 當作找不到
+    e = f.lookup("/dir/sub/long file name.bin")
+    cutoff = f.data_off + (e.cluster - 2) * f.cluster_size + 1
+    g = fat.Fat(lambda o, n: data[o:o + n] if o + n <= cutoff else None, t.partitions[0].start * SECTOR)
+    assert g.read_file("/dir/sub/long file name.bin") is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS hdiutil")
+def test_batocera_detection(tmp_path):
+    img = _fat_image(tmp_path, "batocera-x86_64-44-20261116", BATOCERA_FILES)
+    info = image.analyze(str(img))
+    assert info.family == "batocera" and info.batocera_board == "x86_64"
+    assert info.distro == "Batocera 44 (x86_64)"
+    assert info.uefi_boot and sorted(info.efi_arch) == ["ia32", "x64"]  # Basic Data 分割區也看得到 EFI/BOOT
+    assert info.builtin_storage == "SHARE" and info.persistence is None
+    assert [k for k, _ in info.notes] == ["n_batocera", "n_batocera_secureboot"]
+
+    # 壓縮後：不知道解壓縮大小，改用 GPT 推算 USB 需要的容量
+    gz = tmp_path / "batocera-x86_64-44-20261116.img.gz"
+    with gzip.open(gz, "wb", compresslevel=1) as fh:
+        fh.write(img.read_bytes())
+    zinfo = image.analyze(str(gz))
+    assert zinfo.data_size is None and zinfo.need_size == img.stat().st_size
+    assert zinfo.family == "batocera" and zinfo.uefi_boot and zinfo.distro == info.distro
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS hdiutil")
+def test_batocera_other_board(tmp_path):
+    files = {k: v for k, v in BATOCERA_FILES.items() if not k.startswith(("EFI", "ENROLL", "boot/batocera"))}
+    info = image.analyze(str(_fat_image(tmp_path, "batocera-bcm2712-44-20261115", files)))
+    assert info.family == "batocera" and info.batocera_board == "bcm2712"  # 沒有 board 檔時從檔名判斷
+    assert "Raspberry Pi 5" in info.distro and not info.uefi_boot
+    assert ("n_batocera_board", {"board": "Raspberry Pi 5 / 500 / CM5"}) in info.notes
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS hdiutil")
+def test_plain_fat_image_not_batocera(tmp_path):
+    info = image.analyze(str(_fat_image(tmp_path, "plain", {"EFI/BOOT/BOOTAA64.EFI": b"MZ"}, label="BOOT")))
+    assert info.family == "" and info.uefi_boot and info.efi_arch == ["aa64"] and not info.builtin_storage

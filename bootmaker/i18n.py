@@ -460,6 +460,84 @@ STRINGS: dict[str, dict[str, str]] = {
                      "書き込み後に読み戻したブートコードが一致しません"),
     "s_no_mountpoint": _t("無法取得掛載點", "无法获取挂载点", "Couldn't find the mount point", "マウントポイントを取得できません"),
 
+    # ------------------------------------------------------------ Batocera
+    "cat_gaming": _t("遊戲 / 復古電玩", "游戏 / 复古游戏", "Gaming / Retro games", "ゲーム / レトロゲーム"),
+    "info_persist_builtin": _t("💾 內建保存空間 ({label})：第一次開機會自動擴大到整支 USB，遊戲與存檔都會保留",
+                               "💾 内置存储空间 ({label})：第一次启动会自动扩展到整个 U 盘，游戏与存档都会保留",
+                               "💾 Built-in storage ({label}): grows to fill the drive on first boot; games and saves are kept",
+                               "💾 内蔵の保存領域（{label}）：初回起動時に USB 全体へ自動拡張され、ゲームとセーブデータは保持されます"),
+    "n_batocera": _t("遊戲 ROM 與 BIOS 放在 SHARE 分割區 (ext4，Mac / Windows 無法直接寫入)：開機後透過網路芳鄰 "
+                     "\\\\BATOCERA\\share 複製，或在 Batocera 內用檔案管理員 (F1) 從另一支 USB 匯入。",
+                     "游戏 ROM 与 BIOS 放在 SHARE 分区 (ext4，Mac / Windows 无法直接写入)：启动后通过网络共享 "
+                     "\\\\BATOCERA\\share 复制，或在 Batocera 中用文件管理器 (F1) 从另一个 U 盘导入。",
+                     "Game ROMs and BIOS files go on the SHARE partition (ext4, which Mac and Windows can't write to). "
+                     "After booting, copy them over the network to \\\\BATOCERA\\share, or import them from another "
+                     "USB drive with Batocera's file manager (F1).",
+                     "ゲーム ROM と BIOS は SHARE パーティション（ext4。Mac / Windows からは直接書き込めません）に置きます。"
+                     "起動後にネットワーク共有 \\\\BATOCERA\\share へコピーするか、Batocera のファイルマネージャー (F1) "
+                     "で別の USB から取り込んでください。"),
+    "n_batocera_board": _t("這是給 {board} 使用的映像，一般 PC 無法開機；請寫入該裝置的 SD 卡或 USB 隨身碟。",
+                           "这是给 {board} 使用的镜像，一般 PC 无法启动；请写入该设备的 SD 卡或 U 盘。",
+                           "This image is for {board} and won't boot on a regular PC; write it to that device's "
+                           "SD card or USB drive.",
+                           "これは {board} 用のイメージで、一般的な PC では起動しません。その機器の SD カードか USB に書き込んでください。"),
+    "n_batocera_secureboot": _t("支援安全開機：第一次開機若出現 MokManager，選「Enroll key from disk」並登錄 USB 根目錄的 "
+                                "ENROLL_THIS_KEY_IN_MOKMANAGER_batocera.cer；也可以在 BIOS 關閉安全開機。",
+                                "支持安全启动：第一次启动若出现 MokManager，选择「Enroll key from disk」并登记 U 盘根目录的 "
+                                "ENROLL_THIS_KEY_IN_MOKMANAGER_batocera.cer；也可以在 BIOS 中关闭安全启动。",
+                                "Secure Boot works: if MokManager appears on first boot, choose \"Enroll key from disk\" and "
+                                "pick ENROLL_THIS_KEY_IN_MOKMANAGER_batocera.cer in the drive's root, or turn off Secure "
+                                "Boot in the firmware settings.",
+                                "セキュアブート対応：初回起動時に MokManager が表示されたら「Enroll key from disk」を選び、USB の"
+                                "ルートにある ENROLL_THIS_KEY_IN_MOKMANAGER_batocera.cer を登録してください。ファームウェア設定で"
+                                "セキュアブートを無効にしても構いません。"),
+
+    # ------------------------------------------------------------ ReactOS
+    "n_reactos_bios": _t("ReactOS 只支援傳統 BIOS 開機；UEFI 電腦請在 BIOS 設定開啟 CSM / Legacy 模式。",
+                         "ReactOS 只支持传统 BIOS 启动；UEFI 电脑请在 BIOS 设置中开启 CSM / Legacy 模式。",
+                         "ReactOS boots on legacy BIOS only; on UEFI PCs, turn on CSM / Legacy mode in the firmware settings.",
+                         "ReactOS はレガシー BIOS でのみ起動します。UEFI PC ではファームウェア設定で CSM / Legacy を有効にしてください。"),
+    "n_reactos_xhci": _t("此版本沒有 RAM 磁碟開機項目，ReactOS 沒有 USB 3.0 (xHCI) 驅動，插在 USB 3.0 埠可能藍屏 0x7B；"
+                         "建議改用 0.4.16 以上版本，或插在 USB 2.0 埠。",
+                         "此版本没有 RAM 磁盘启动项，ReactOS 没有 USB 3.0 (xHCI) 驱动，插在 USB 3.0 口可能蓝屏 0x7B；"
+                         "建议改用 0.4.16 以上版本，或插在 USB 2.0 口。",
+                         "This version has no RAM disk boot entry. ReactOS has no USB 3.0 (xHCI) driver, so booting "
+                         "from a USB 3.0 port may stop with error 0x7B. Use 0.4.16 or later, or a USB 2.0 port.",
+                         "このバージョンには RAM ディスク起動項目がありません。ReactOS には USB 3.0 (xHCI) ドライバーがないため、"
+                         "USB 3.0 ポートでは 0x7B で停止することがあります。0.4.16 以降か USB 2.0 ポートをお使いください。"),
+    "opt_reactos_ramdisk": _t("ReactOS：預設以 RAM 磁碟啟動 (USB 3.0 電腦需要，約需 1 GB 以上記憶體)",
+                              "ReactOS：默认以 RAM 磁盘启动 (USB 3.0 电脑需要，约需 1 GB 以上内存)",
+                              "ReactOS: boot from a RAM disk by default (needed on USB 3.0 PCs, about 1 GB+ RAM)",
+                              "ReactOS：既定で RAM ディスクから起動（USB 3.0 の PC で必要、メモリ約 1 GB 以上）"),
+    "opt_reactos_ramdisk_tip": _t("將整個系統載入記憶體後執行，不再依賴 USB 驅動，可避開 USB 3.0 (xHCI) 的 0x7B 藍屏。"
+                                  "寫入後修改 USB 上 freeldr.ini 的預設項目 ({entry})，開機選單中仍可選其他項目。",
+                                  "将整个系统加载到内存后运行，不再依赖 USB 驱动，可避开 USB 3.0 (xHCI) 的 0x7B 蓝屏。"
+                                  "写入后修改 U 盘上 freeldr.ini 的默认项 ({entry})，启动菜单中仍可选择其他项。",
+                                  "Loads the whole system into memory, so it no longer needs a USB driver and avoids the "
+                                  "0x7B error on USB 3.0 (xHCI). After writing, the default entry in freeldr.ini on the USB "
+                                  "drive is changed to {entry}; the other entries stay in the boot menu.",
+                                  "システム全体をメモリに読み込んで実行するため USB ドライバーが不要になり、USB 3.0 (xHCI) の "
+                                  "0x7B エラーを回避できます。書き込み後に USB 上の freeldr.ini の既定項目を {entry} に変更します。"
+                                  "他の項目も起動メニューから選べます。"),
+    "w_stage_reactos": _t("設定 ReactOS 預設開機項目…", "设置 ReactOS 默认启动项…", "Setting the ReactOS default boot entry…",
+                          "ReactOS の既定起動項目を設定中…"),
+    "w_reactos_patched": _t("已將 ReactOS 預設開機項目設為 {entry}", "已将 ReactOS 默认启动项设为 {entry}",
+                            "ReactOS default boot entry set to {entry}", "ReactOS の既定起動項目を {entry} に設定しました"),
+    "w_reactos_patch_fail": _t("無法修改 ReactOS 預設開機項目 (USB 仍可開機，請在選單手動選 RAM 磁碟項目)：{e}",
+                               "无法修改 ReactOS 默认启动项 (U 盘仍可启动，请在菜单中手动选择 RAM 磁盘项)：{e}",
+                               "Couldn't change the ReactOS default boot entry (the drive still boots; pick the RAM disk "
+                               "entry in the menu): {e}",
+                               "ReactOS の既定起動項目を変更できませんでした（起動は可能です。メニューで RAM ディスク項目を選んでください）：{e}"),
+    "ro_no_default": _t("freeldr.ini 中找不到 DefaultOS 設定", "freeldr.ini 中找不到 DefaultOS 设置",
+                        "No DefaultOS setting in freeldr.ini", "freeldr.ini に DefaultOS の設定がありません"),
+    "ro_no_room": _t("freeldr.ini 沒有足夠空間可在原大小內修改", "freeldr.ini 没有足够空间在原大小内修改",
+                     "Not enough room to change freeldr.ini without changing its size",
+                     "freeldr.ini をサイズを変えずに変更する余地がありません"),
+    "ro_mismatch": _t("USB 上的 freeldr.ini 與映像檔不符", "U 盘上的 freeldr.ini 与镜像文件不符",
+                      "freeldr.ini on the USB drive doesn't match the image", "USB 上の freeldr.ini がイメージと一致しません"),
+    "ro_verify_fail": _t("寫入後讀回不一致", "写入后读回不一致", "Read-back after writing didn't match",
+                         "書き込み後の読み戻しが一致しません"),
+
     # ------------------------------------------------------------ Persistence
     "p_unsupported": _t("此映像不支援建立 Persistence", "此镜像不支持创建 Persistence",
                         "This image does not support a persistence partition",

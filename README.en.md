@@ -12,6 +12,8 @@ Website: <https://siomue.com/#/>
 
 It also makes **WinPE Live USBs** (WinPE built with the Windows ADK, Hiren's BootCD PE, etc.), so you can boot straight into Windows maintenance and rescue tools.
 
+It also makes **ReactOS** (the open-source Windows-compatible OS) Live USBs and **Batocera** retro gaming USBs.
+
 > To make a **Windows installation USB**, use the sister project winUSBCreator. BootMaker tells you to switch to it when it detects a Windows installer ISO.
 
 ## Download
@@ -36,7 +38,7 @@ Download from [Releases](../../releases):
 | Writing | Asks for administrator authorization **only once**, through the built-in macOS `authopen` tool. Writes directly to `/dev/rdiskN`, shows speed and time remaining, and can be cancelled at any time |
 | Read-back verification | Reads the whole image back after writing and compares SHA-256 hashes. This catches faulty or fake-capacity drives |
 | Persistence | Adds an ext4 partition in the space after the image, on both MBR and GPT images. Ubuntu / Mint / Pop!_OS and other casper-based systems get the label `writable`. Debian Live / Kali and other live-boot systems get the label `persistence` plus a `persistence.conf` file |
-| Get a Live OS | A menu with official download pages for popular Live OSes (desktop, security, rescue, lightweight). ★ marks those that support persistence |
+| Get a Live OS | A menu with official download pages for popular Live OSes (desktop, gaming, security, rescue, lightweight). ★ marks those that support persistence |
 | WinPE Live USB | Formats the drive as MBR + FAT32 and copies the ISO's files. UEFI loads `EFI/BOOT/bootx64.efi` directly (Secure Boot supported); legacy BIOS loads `bootmgr` through GRUB2. UDF-only ISOs are supported |
 | Restore USB | Erases a Live USB and reformats it as a normal exFAT drive in one click |
 
@@ -63,6 +65,33 @@ WinPE ISOs are usually CD-only (not isohybrid), so writing them to USB byte for 
 | Copying | Mounts the ISO read-only and copies every file to the USB drive. No single file can exceed FAT32's 4 GB limit |
 
 Boot it like any other Live USB: choose "UEFI: <drive name>" or "USB HDD: <drive name>" in the boot menu. Because WinPE uses file-copy mode, there's no whole-drive read-back verification and no persistence.
+
+## Batocera (retro gaming)
+
+Batocera is a retro game emulation OS that boots straight into its game menu. Official images, `batocera-<board>-<version>-<date>.img.gz` (<https://batocera.org/download>), are complete disk images. BootMaker writes them byte for byte while decompressing, so you don't need to unpack them first.
+
+| Item | Details |
+|---|---|
+| Detection | A FAT32 partition labeled `BATOCERA` that contains `batocera-boot.conf`. The board comes from `boot/batocera.board`, or from the file name |
+| Booting | The PC (x86_64) image boots on legacy BIOS (syslinux) and UEFI (`EFI/BOOT/BOOTX64.EFI`, `BOOTIA32.EFI`). Its FAT partition is typed Basic Data rather than ESP, so BootMaker reads the FAT contents to detect UEFI support |
+| Secure Boot | Supported. If MokManager appears on first boot, choose "Enroll key from disk" and pick `ENROLL_THIS_KEY_IN_MOKMANAGER_batocera.cer` in the drive's root, or turn off Secure Boot in the firmware settings |
+| Storage | Games, saves and settings are kept without persistence: the second partition, `SHARE` (ext4), grows to fill the drive on first boot (`autoresize=true`) |
+| Adding games | SHARE is ext4, which Mac and Windows can't write to. After booting, copy ROMs and BIOS files over the network to `\\BATOCERA\share`, or import them from another USB drive with Batocera's file manager (F1) |
+| Drive size | The uncompressed size of a .gz isn't known, so BootMaker works it out from the GPT (about 11.3 GB for the current x86_64 image). You need a drive of at least 16 GB; a smaller one is rejected before writing |
+| Other boards | Images for Raspberry Pi (bcm2711 / bcm2712), handhelds and so on boot only on that device, and BootMaker tells you so. Writing them to an SD card works the same way |
+
+## ReactOS Live USB
+
+Official ReactOS ISOs (<https://reactos.org/download/>) are isohybrid images, so BootMaker writes them in normal byte-for-byte mode. It recognizes them by `freeldr.ini`, `loader/` and `reactos/` in the root.
+
+| Item | Details |
+|---|---|
+| Boot mode | **Legacy BIOS only.** ReactOS has no UEFI boot loader yet; on UEFI PCs, turn on CSM / Legacy mode in the firmware settings |
+| USB 3.0 problem | ReactOS has no USB 3.0 (xHCI) driver. FreeLoader reads the drive fine through the BIOS, but once the kernel takes over it can't find the boot disk and stops with `STOP 0x0000007B` |
+| RAM disk mode | ISOs from 0.4.16 on have a `LiveImg_RamDisk` entry that loads the whole system into memory first, so the kernel never needs to touch the USB drive. The option "ReactOS: boot from a RAM disk by default" (on by default) changes `DefaultOS` in `freeldr.ini` on the USB drive to that entry after writing and verifying. The file is patched in place at the same length; any extra characters come out of comment lines. The other entries stay in the boot menu. Needs about 1 GB of RAM or more |
+| Older versions | 0.4.15 and earlier have no RAM disk entry and boot only from a USB 2.0 (EHCI) port. Use 0.4.16 or later |
+
+Tested in QEMU: 0.4.15 and 0.4.16 both reach the desktop on EHCI. On xHCI the default entry stops with 0x7B, and the RAM disk entry reaches the desktop. ReactOS doesn't support persistence.
 
 ## Install (run from source)
 
@@ -118,6 +147,7 @@ Fedora Live doesn't support persistence. For Tails, use its built-in Persistent 
 - Persistence needs an uncompressed image with a partition table, on a USB drive with 512-byte sectors. You have to add the boot parameter yourself (see the table above).
 - Reading `.zst` images needs Python 3.14+ or the `zstd` command.
 - Legacy BIOS boot for WinPE needs `bootmgr` and `boot/BCD` in the ISO's root and a USB drive with 512-byte sectors; otherwise the drive boots in UEFI mode only. No single WinPE file can exceed 4 GB.
+- ReactOS boots on legacy BIOS only; USB 3.0 PCs need the RAM disk mode of 0.4.16 or later.
 
 ## Windows version
 
@@ -132,6 +162,9 @@ Fedora Live doesn't support persistence. For Tails, use its built-in Persistent 
 main.py                  Entry point
 bootmaker/splash.py      Splash screen (shown at least 5 s, animated progress bar, real version number)
 bootmaker/winpe.py       WinPE file-copy mode (file list, GRUB legacy BIOS boot code)
+bootmaker/reactos.py     ReactOS freeldr.ini parsing and default boot entry patch
+bootmaker/batocera.py    Batocera image detection (board, Secure Boot, built-in storage)
+bootmaker/fat.py         Read-only FAT12/16/32 reader (boot partitions inside disk images)
 bootmaker/winplat.py     Windows backend (Get-Disk / diskpart / physical drive locking)
 bootmaker/assets/        splash.jpg splash image, grub_boot.img / grub_core.img (GRUB2 images for WinPE legacy BIOS boot)
 bootmaker/gui.py         PyQt6 main window
@@ -161,6 +194,8 @@ BootMaker.spec           PyInstaller config (macOS .app / Windows single .exe)
 The unit tests cover:
 
 - WinPE detection (ISO9660 and UDF-only ISOs) and the legacy BIOS boot code
+- ReactOS detection and the in-place freeldr.ini patch
+- FAT reading and Batocera detection (including .img.gz)
 - Partition table parsing and editing (macOS `hdiutil imageinfo` confirms the edited GPT is valid)
 - ISO9660 reading
 - Decompression streams
